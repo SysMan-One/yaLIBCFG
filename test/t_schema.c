@@ -502,6 +502,28 @@ int	main (void)
 		cfg$free(t);
 	}
 
+	/* A long value is shortened, so the end of the text survives the record (TheWorks 48-7) */
+	{
+		static const CFG$SCHEMA	ls[] = { { .name = "s", .type = CFG$K_TYPE_STRING, .flags = CFG$M_LENGTH, .min = 0, .max = 64 }, { .name = NULL } };
+		char		txt[256];
+		size_t		l = 0;
+		CFG$TREE	*t;
+
+		l += (size_t) snprintf(txt + l, sizeof(txt) - l, "s = \"");
+		for ( int k = 0; k < 114; k++ )
+			txt[l++] = 'a' + (char) (k % 26);
+		l += (size_t) snprintf(txt + l, sizeof(txt) - l, "\";");
+		cfg$parse_buf(txt, (uint32_t) l, "l", 0, &t);
+		CHECK(cfg$validate(t, ls, NULL, NULL) == CFG$_INVALID, "long: INVALID");
+		{
+			static const char	want[] = "s = \"abcdefghijklmnopqrstuvwxyzabcdefghijklmnopq...\" is 114 long, allowed 0..64";
+
+			CHECK((t->nerr == 1) && (t->err[0].len == sizeof(want) - 1) && !memcmp(t->err[0].text, want, sizeof(want) - 1),
+				"long: %.*s", (int) t->err[0].len, t->err[0].text);
+		}
+		cfg$free(t);
+	}
+
 	/* A FATAL status of a check routine refuses even a CFG$M_FALLBACK setting */
 	{
 		static const CFG$SCHEMA	fs[] = { { .name = "x", .type = CFG$K_TYPE_INT, .flags = CFG$M_FALLBACK, .check = fatal_check }, { .name = NULL } };

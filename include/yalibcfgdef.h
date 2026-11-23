@@ -1,7 +1,7 @@
 #ifndef	__YALIBCFGDEF$H__
 #define	__YALIBCFGDEF$H__	1
 
-#define	__YALIBCFGDEF_IDENT__	"X.01-05"
+#define	__YALIBCFGDEF_IDENT__	"X.01-05ECO01"
 
 /*
 **++
@@ -42,6 +42,9 @@
 **
 **	X.01-05		23-NOV-2026	RRL
 **		CFG$M_DUPWARN: a setting written twice is a warning, the first one stands.
+**
+**	X.01-05ECO01	24-NOV-2026	RRL
+**		A long value in a diagnostic is shortened, so the end of the text survives.
 **
 **--
 */

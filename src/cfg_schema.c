@@ -1,6 +1,6 @@
 #define	__MODULE__	"CFG_SCHEMA"
-#define	__IDENT__	"X.01-04"
-#define	__REV__		"1.4.0"
+#define	__IDENT__	"X.01-05ECO01"
+#define	__REV__		"1.5.1"
 #define	__FAC__		"CFG"
 
 /*
@@ -44,6 +44,11 @@
 **		taken"), the node is marked CFG$M_FALLEN, the check routine is not called for it; a
 **		check routine that refuses it with severity FATAL refuses the file.
 **
+**	X.01-05ECO01	24-NOV-2026	RRL
+**		A long value in a diagnostic is shortened (S_ADDVALUE): the end of the text - "is 114
+**		long, allowed 0..64" - is no longer cut off by the size of the record; the key in a
+**		step of the path stays whole.
+**
 **--
 */
 
@@ -62,6 +67,7 @@
 
 #define	CFG$K_MAXPATH		1024		/* longest path kept for a diagnostic		*/
 #define	CFG$K_MAXSDEPTH		64		/* deepest schema (an entry seen before ends a path) */
+#define	CFG$K_MAXVALTXT		48		/* longest value shown in a diagnostic, "..." included */
 
 typedef	struct cfg_val_t {
 	CFG$TREE	*tree;
@@ -133,21 +139,37 @@ uint32_t	l_len = 0;
 }
 
 /*
-**  The value of a node, as in a file
+**  The value of a node, as in a file. With A_SHORT a long one is shortened to CFG$K_MAXVALTXT octets,
+**  the cut marked "..." (and the closing quote of a string kept): what follows the value in the text
+**  - the length, the range, the words allowed - must survive the cut of the record to its 160 octets.
+**  The key in a step of a path is never shortened: it names the element.
 */
 static void	s_addvalue	(
 		CFG$TEXT	*a_t,
-		CFG$NODE	*a_n
+		CFG$NODE	*a_n,
+		int		a_short
 			)
 {
 char		*l_txt;
 uint32_t	l_len;
 
-	if ( 1 & cfg$$text_flat(a_n, 0, &l_txt, &l_len) )
-		{
+	if ( !(1 & cfg$$text_flat(a_n, 0, &l_txt, &l_len)) )
+		return;
+
+	if ( !a_short || (l_len <= CFG$K_MAXVALTXT) )
 		s_add(a_t, l_txt, l_len);
-		free(l_txt);
+	else	{
+		int		l_str = (l_txt[0] == '"');
+		uint32_t	l_keep = CFG$K_MAXVALTXT - 3 - (uint32_t) l_str;
+
+		while ( l_keep && ((l_txt[l_keep] & 0xC0) == 0x80) )		/* Not in the middle of a UTF-8 character */
+			l_keep--;
+
+		s_add(a_t, l_txt, l_keep);
+		s_adds(a_t, l_str ? "...\"" : "...");
 		}
+
+	free(l_txt);
 }
 
 
@@ -589,7 +611,7 @@ unsigned	l_sts;
 	if ( (a_e->flags & CFG$M_RANGE) && $ISINTEGER(a_e->type) && ((a_n->v.i < a_e->min) || (a_n->v.i > a_e->max)) )
 		{
 		s_adds(&l_t, " = ");
-		s_addvalue(&l_t, a_n);
+		s_addvalue(&l_t, a_n, 1);
 		s_adds(&l_t, ", allowed ");
 		s_addnum(&l_t, a_e->min);
 		s_adds(&l_t, "..");
@@ -604,7 +626,7 @@ unsigned	l_sts;
 		if ( (l_f < a_e->fmin) || (l_f > a_e->fmax) )
 			{
 			s_adds(&l_t, " = ");
-			s_addvalue(&l_t, a_n);
+			s_addvalue(&l_t, a_n, 1);
 			s_adds(&l_t, ", allowed ");
 			s_addfloat(&l_t, a_e->fmin);
 			s_adds(&l_t, "..");
@@ -619,7 +641,7 @@ unsigned	l_sts;
 		if ( (a_e->flags & CFG$M_LENGTH) && (((int64_t) a_n->v.s.len < a_e->min) || ((int64_t) a_n->v.s.len > a_e->max)) )
 			{
 			s_adds(&l_t, " = ");
-			s_addvalue(&l_t, a_n);
+			s_addvalue(&l_t, a_n, 1);
 			s_adds(&l_t, " is ");
 			s_addnum(&l_t, a_n->v.s.len);
 			s_adds(&l_t, " long, allowed ");
@@ -642,7 +664,7 @@ unsigned	l_sts;
 			if ( !l_k->name )
 				{
 				s_adds(&l_t, " = ");
-				s_addvalue(&l_t, a_n);
+				s_addvalue(&l_t, a_n, 1);
 				s_adds(&l_t, ", allowed:");
 
 				for ( l_k = a_e->kwd; l_k->name; l_k++ )
@@ -658,7 +680,7 @@ unsigned	l_sts;
 		if ( (a_e->type >= CFG$K_TYPE_IPV4) && (a_e->type <= CFG$K_TYPE_MAC) && !s_isaddr(a_e->type, a_n->v.s.ptr, a_n->v.s.len) )
 			{
 			s_adds(&l_t, " = ");
-			s_addvalue(&l_t, a_n);
+			s_addvalue(&l_t, a_n, 1);
 			s_adds(&l_t, " is not ");
 			s_adds(&l_t, s_typename(a_e->type));
 			s_diag(a_v, CFG$_BADADDR, a_n, &l_t);
@@ -782,7 +804,7 @@ CFG$TEXT	l_t = { .len = 0 };
 			{
 			s_add(&l_step, l_key, l_klen);
 			s_adds(&l_step, "=");
-			s_addvalue(&l_step, l_k);
+			s_addvalue(&l_step, l_k, 0);
 			}
 		else	s_addnum(&l_step, l_i);
 
