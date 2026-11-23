@@ -147,6 +147,10 @@ install(FILES include/yalibcfg.h include/yalibcfgdef.h DESTINATION ${CMAKE_INSTA
 install(FILES doc/yalibcfg_manual.md doc/yalibcfg_manual_ru.md README.md LICENSE NOTICE
 	DESTINATION ${CMAKE_INSTALL_DOCDIR} COMPONENT dev)
 
+# The manuals as PDF, where they were rendered (doc/mkpdf.py): <prefix>/share/doc/yalibcfg
+install(FILES doc/yalibcfg_programmers_manual.pdf doc/yalibcfg_programmers_manual_ru.pdf
+	DESTINATION ${CMAKE_INSTALL_DOCDIR} COMPONENT dev OPTIONAL)
+
 install(EXPORT yaLIBCFGTargets FILE yaLIBCFGTargets.cmake NAMESPACE yaLIBCFG::
 	DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/yaLIBCFG COMPONENT dev)
 

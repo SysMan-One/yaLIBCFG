@@ -15,7 +15,9 @@ What it adds over libconfig:
 
 Status: parse, tree, paths, lossless write-back, schema validation, comparison with a
 VMS-style listing and fingerprints are done and tested.  The manual is
-`doc/yalibcfg_manual.md` (in Russian: `doc/yalibcfg_manual_ru.md`); the design (in Russian) is
+`doc/yalibcfg_manual.md` (in Russian: `doc/yalibcfg_manual_ru.md`), rendered as PDF into
+`doc/yalibcfg_programmers_manual.pdf` and `doc/yalibcfg_programmers_manual_ru.pdf` by
+`python3 doc/mkpdf.py <md>:<pdf> ...` (pandoc and xelatex); the design (in Russian) is
 `doc/yalibcfg_design_rus.md`.
 
 License: Apache-2.0.  Copyright 2026 StarLet Squad and Ruslan R. Laishev (AKA: BadAss SysMan).

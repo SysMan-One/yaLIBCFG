@@ -1,12 +1,18 @@
-# yaLIBCFG Programmer's Manual
+# yaLIBCFG Configuration Library
 
-**Configuration Trees in the libconfig Syntax**
+## Programmer's Manual
 
-Software Version: yaLIBCFG X.01-05
+    Order Number:       YALIBCFG-PM-0105
+    Software Version:   yaLIBCFG X.01-05
+    Operating System:   Linux
+    Revision/Update:    This is a new manual.
+    Date:               24-NOV-2026
 
-StarLet Squad and Ruslan R. Laishev (AKA: BadAss SysMan)
+    Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
-November 2026
+    yaLIBCFG reads, checks, compares and writes back configuration trees in the libconfig
+    syntax. It is free software, distributed under the Apache License, Version 2.0, and
+    comes with ABSOLUTELY NO WARRANTY.
 
 ---
 
