@@ -1,6 +1,7 @@
 /*
 **  yaLIBCFG test: validation by a schema.
 */
+#include <arpa/inet.h>
 #include "t_util.h"
 #include "../src/cfg_int.h"
 
@@ -158,6 +159,46 @@ int	main (void)
 
 	/* Names regardless of case when the tree is so */
 	V("SYSTEM = { HostName = \"h\"; };\n", root_s, CFG$M_NOCASE, STS$K_SUCCESS, "");
+
+	/* The address types: IPV4, IPV6, IPADDR (either) and MAC, good and bad forms; IP agrees with inet_pton() */
+	{
+		static const struct { uint32_t type; const char *val; int ok; } tbl[] = {
+			{ CFG$K_TYPE_IPV4, "10.0.0.1", 1 },		{ CFG$K_TYPE_IPV4, "0.0.0.0", 1 },	{ CFG$K_TYPE_IPV4, "255.255.255.255", 1 },
+			{ CFG$K_TYPE_IPV4, "010.1.1.1", 0 },		{ CFG$K_TYPE_IPV4, "1.1.1.01", 0 },	{ CFG$K_TYPE_IPV4, "1.2.3", 0 },
+			{ CFG$K_TYPE_IPV4, "1.2.3.4.5", 0 },		{ CFG$K_TYPE_IPV4, "256.1.1.1", 0 },	{ CFG$K_TYPE_IPV4, "1.2.3.4 ", 0 },
+			{ CFG$K_TYPE_IPV4, " 1.2.3.4", 0 },		{ CFG$K_TYPE_IPV4, "", 0 },		{ CFG$K_TYPE_IPV4, "::1", 0 },
+			{ CFG$K_TYPE_IPV6, "::1", 1 },			{ CFG$K_TYPE_IPV6, "::", 1 },		{ CFG$K_TYPE_IPV6, "fe80::1", 1 },
+			{ CFG$K_TYPE_IPV6, "2001:db8:0:0:0:0:0:1", 1 },	{ CFG$K_TYPE_IPV6, "2001:DB8::1", 1 },	{ CFG$K_TYPE_IPV6, "::ffff:1.2.3.4", 1 },
+			{ CFG$K_TYPE_IPV6, "1:2:3:4:5:6:7:8:9", 0 },	{ CFG$K_TYPE_IPV6, "1::2::3", 0 },	{ CFG$K_TYPE_IPV6, "12345::1", 0 },
+			{ CFG$K_TYPE_IPV6, "fe80::1%eth0", 0 },		{ CFG$K_TYPE_IPV6, "::ffff:1.2.3.04", 0 },	{ CFG$K_TYPE_IPV6, "10.0.0.1", 0 },
+			{ CFG$K_TYPE_IPADDR, "10.0.0.1", 1 },		{ CFG$K_TYPE_IPADDR, "fe80::1", 1 },	{ CFG$K_TYPE_IPADDR, "10.0.0.256", 0 },
+			{ CFG$K_TYPE_IPADDR, "host", 0 },
+			{ CFG$K_TYPE_MAC, "00:1b:44:11:3a:b7", 1 },	{ CFG$K_TYPE_MAC, "00-1B-44-11-3A-B7", 1 },	{ CFG$K_TYPE_MAC, "00:1b-44:11:3a:b7", 0 },
+			{ CFG$K_TYPE_MAC, "00:1b:44:11:3a", 0 },	{ CFG$K_TYPE_MAC, "00:1b:44:11:3a:b7:", 0 },	{ CFG$K_TYPE_MAC, "00:1b:44:11:3a:b7:c8", 0 },
+			{ CFG$K_TYPE_MAC, "0:1b:44:11:3a:b7", 0 },	{ CFG$K_TYPE_MAC, "00:1g:44:11:3a:b7", 0 },	{ CFG$K_TYPE_MAC, "001b.4411.3ab7", 0 },
+			{ CFG$K_TYPE_MAC, "00:1b:44:11:3a:b7 ", 0 },	{ CFG$K_TYPE_MAC, "", 0 },
+		};
+
+		for ( size_t k = 0; k < sizeof(tbl) / sizeof(tbl[0]); k++ )
+			{
+			CFG$SCHEMA	l_s[2] = { { .name = "a", .type = tbl[k].type }, { .name = NULL } };
+			char		l_txt[128], l_bin[16];
+			CFG$TREE	*l_t;
+			unsigned	l_sts;
+
+			snprintf(l_txt, sizeof(l_txt), "a = \"%s\";\n", tbl[k].val);
+			CHECK(1 & cfg$parse_buf(l_txt, (uint32_t) strlen(l_txt), "a.cfg", 0, &l_t), "parse %s", l_txt);
+			l_sts = cfg$validate(l_t, l_s, NULL, NULL);
+			CHECK((l_sts == STS$K_SUCCESS) == tbl[k].ok, "type %u '%s': want %s, sts %08X", tbl[k].type, tbl[k].val, tbl[k].ok ? "good" : "bad", l_sts);
+
+			if ( tbl[k].type == CFG$K_TYPE_IPV4 )
+				CHECK((inet_pton(AF_INET, tbl[k].val, l_bin) == 1) == tbl[k].ok, "inet_pton disagrees on '%s'", tbl[k].val);
+			else if ( tbl[k].type == CFG$K_TYPE_IPV6 )
+				CHECK((inet_pton(AF_INET6, tbl[k].val, l_bin) == 1) == tbl[k].ok, "inet_pton disagrees on '%s'", tbl[k].val);
+
+			cfg$free(l_t);
+			}
+	}
 
 	/* A wrong schema is the programmer's, found before the file is blamed */
 	{

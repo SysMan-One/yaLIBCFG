@@ -66,7 +66,7 @@ set(CMAKE_C_EXTENSIONS ON)
 #	StarLet - the installed one (CMAKE_PREFIX_PATH=/opt/starlet when it is not
 #	in a default place); never a vendored copy.
 #
-find_package(StarLet 1.7 REQUIRED CONFIG)
+find_package(StarLet 1.9.0 REQUIRED CONFIG)
 message(STATUS "yaLIBCFG: StarLet ${StarLet_VERSION} from ${StarLet_DIR}")
 
 find_package(Threads REQUIRED)
@@ -192,7 +192,7 @@ set(CPACK_DEBIAN_PACKAGE_CONTROL_STRICT_PERMISSION ON)
 
 set(CPACK_DEBIAN_DEV_PACKAGE_NAME	"libyalibcfg-dev")
 set(CPACK_DEBIAN_DEV_PACKAGE_SECTION	libdevel)
-set(CPACK_DEBIAN_DEV_PACKAGE_DEPENDS	"libstarlet-dev (>= 1.7)")
+set(CPACK_DEBIAN_DEV_PACKAGE_DEPENDS	"libstarlet-dev (>= 1.9.0)")
 set(CPACK_COMPONENT_DEV_DESCRIPTION	"yaLIBCFG - configuration trees in the libconfig syntax (development files)
  A C library that reads libconfig-syntax files into a tree, writes them back
  losslessly (comments and layout kept), validates them by a schema and compares

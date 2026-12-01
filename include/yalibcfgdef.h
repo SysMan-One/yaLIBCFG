@@ -1,7 +1,7 @@
 #ifndef	__YALIBCFGDEF$H__
 #define	__YALIBCFGDEF$H__	1
 
-#define	__YALIBCFGDEF_IDENT__	"X.01-05ECO01"
+#define	__YALIBCFGDEF_IDENT__	"X.01-05ECO02"
 
 /*
 **++
@@ -45,6 +45,9 @@
 **
 **	X.01-05ECO01	24-NOV-2026	RRL
 **		A long value in a diagnostic is shortened, so the end of the text survives.
+**
+**	X.01-05ECO02	1-DEC-2026	RRL
+**		The checks of IP and MAC addresses by $SCAN_FAO of StarLet 1.9.0 (the minimum version of StarLet is 1.9.0 now).
 **
 **--
 */

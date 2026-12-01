@@ -1,6 +1,6 @@
 #define	__MODULE__	"CFG_SCHEMA"
-#define	__IDENT__	"X.01-05ECO01"
-#define	__REV__		"1.5.1"
+#define	__IDENT__	"X.01-05ECO02"
+#define	__REV__		"1.5.2"
 #define	__FAC__		"CFG"
 
 /*
@@ -49,6 +49,12 @@
 **		long, allowed 0..64" - is no longer cut off by the size of the record; the key in a
 **		step of the path stays whole.
 **
+**	X.01-05ECO02	1-DEC-2026	RRL
+**		The address checks are done by $SCAN_FAO of StarLet 1.9.0 (!%M, !%I, !%6) and not by the
+**		hand-made loop over the MAC digits and by inet_pton(); the language is the same (no leading
+**		zero in an IPv4 octet, one separator in a MAC), the copy into a temporary buffer of 64 octets
+**		and its limit on the length of an address are gone.
+**
 **--
 */
 
@@ -56,7 +62,6 @@
 #include	<stdlib.h>
 #include	<string.h>
 #include	<strings.h>
-#include	<arpa/inet.h>
 
 #include	"cfg_int.h"
 
@@ -483,23 +488,9 @@ static int	s_ismac	(
 		uint32_t	a_len
 			)
 {
-	if ( a_len != 17 )
-		return	0;
+size_t	l_pos;
 
-	for ( uint32_t i = 0; i < 17; i++ )
-		{
-		char	l_c = a_s[i];
-
-		if ( (i % 3) == 2 )
-			{
-			if ( (l_c != a_s[2]) || ((l_c != ':') && (l_c != '-')) )
-				return	0;
-			}
-		else if ( !(((l_c >= '0') && (l_c <= '9')) || (((l_c | 0x20) >= 'a') && ((l_c | 0x20) <= 'f'))) )
-			return	0;
-		}
-
-	return	1;
+	return	(1 & $SCAN_FAO("!%M", a_s, a_len, &l_pos, NULL));
 }
 
 
@@ -513,22 +504,15 @@ static int	s_isaddr	(
 		uint32_t	a_len
 			)
 {
-char	l_tmp[64];
-uint8_t	l_bin[16];
+size_t	l_pos;
 
 	if ( a_type == CFG$K_TYPE_MAC )
 		return	s_ismac(a_s, a_len);
 
-	if ( !a_len || (a_len >= sizeof(l_tmp)) || memchr(a_s, '\0', a_len) )
-		return	0;
-
-	memcpy(l_tmp, a_s, a_len);
-	l_tmp[a_len] = '\0';
-
-	if ( (a_type != CFG$K_TYPE_IPV6) && (inet_pton(AF_INET, l_tmp, l_bin) == 1) )
+	if ( (a_type != CFG$K_TYPE_IPV6) && (1 & $SCAN_FAO("!%I", a_s, a_len, &l_pos, NULL)) )
 		return	1;
 
-	if ( (a_type != CFG$K_TYPE_IPV4) && (inet_pton(AF_INET6, l_tmp, l_bin) == 1) )
+	if ( (a_type != CFG$K_TYPE_IPV4) && (1 & $SCAN_FAO("!%6", a_s, a_len, &l_pos, NULL)) )
 		return	1;
 
 	return	0;
