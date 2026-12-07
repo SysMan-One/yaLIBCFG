@@ -1,6 +1,6 @@
 #define	__MODULE__	"CFG_LEX"
-#define	__IDENT__	"X.01-03ECO01"
-#define	__REV__		"1.3.1"
+#define	__IDENT__	"X.01-06"
+#define	__REV__		"1.6.0"
 #define	__FAC__		"CFG"
 
 /*
@@ -51,6 +51,11 @@
 **
 **	X.01-03ECO01	22-NOV-2026	RRL
 **		The width of an integer (NDIG); a bad number is told whole, its '%' too.
+**
+**	X.01-06		07-DEC-2026	RRL
+**		An integer of more than CFG$K_MAXINTDIG (255) digits, leading zeros too, is BADNUM "... - an
+**		integer of N digits, at most 255" (S_WIDEERR): its width went into the 8 bits of NDIG cut,
+**		and the writer padded it over the beginning of its buffer (a stack overflow since X.01-03ECO01).
 **
 **--
 */
@@ -276,6 +281,68 @@ static unsigned	s_lexerr	(
 
 
 /*
+**  DESCRIPTION: An integer written with more than CFG$K_MAXINTDIG digits: BADNUM, its text "<the
+**		token> - an integer of N digits, at most 255".  A long token is shown by its first
+**		CFG$K_WIDESHOW octets and the mark "... (N more octets)" (counted, CFG$CUT).
+**
+**  INPUTS:
+**	a_lex:		the lexer, TBEG at the token
+**	a_width:	the digits of the integer
+**
+**  IMPLICIT OUTPUTS:
+**	POS past the token
+**
+**  RETURNS:
+**	CFG$_BADNUM
+*/
+#define	CFG$K_WIDESHOW		64
+
+static unsigned	s_wideerr	(
+		CFG$LEX		*a_lex,
+		uint32_t	a_width
+			)
+{
+const	char	*l_buf = a_lex->src->buf;
+uint32_t	l_p, l_tl, l_show;
+char		l_txt[CFG$K_WIDESHOW + CFG$K_MARKSZ + 64];
+fao_desc_t	l_dsc;
+unsigned short	l_n = 0;
+CFG$ERRIN	l_in = { .sts = CFG$_BADNUM, .srcno = a_lex->src->no, .line = a_lex->line, .col = a_lex->tbeg - a_lex->lpos + 1, .haspos = 1,
+			.text = l_txt };
+
+	for ( l_p = a_lex->tbeg; (l_p < a_lex->src->len) && ($ISNAME(l_buf[l_p]) || (l_buf[l_p] == '.') || (l_buf[l_p] == '+') || (l_buf[l_p] == '-')
+		|| (l_buf[l_p] == '%')); l_p++ )
+		;
+
+	a_lex->pos = l_p;
+	l_tl = l_p - a_lex->tbeg;
+	l_show = (l_tl > CFG$K_WIDESHOW) ? CFG$K_WIDESHOW : l_tl;
+	memcpy(l_txt, l_buf + a_lex->tbeg, l_show);
+	l_in.len = l_show;
+
+	if ( l_show < l_tl )
+		{
+		l_dsc = (fao_desc_t) { CFG$K_MARKSZ, 0, 0, l_txt + l_show };
+		$FAO("... (!UL more octets)", &l_n, &l_dsc, l_tl - l_show);
+		l_in.cut[0] = (CFG$CUT) { l_show, l_n, l_tl - l_show };
+		l_in.ncut = 1;
+		l_in.len += l_n;
+		}
+
+	l_n = 0;
+	l_dsc = (fao_desc_t) { 64, 0, 0, l_txt + l_in.len };
+	$FAO(" - an integer of !UL digits, at most !UL", &l_n, &l_dsc, a_width, CFG$K_MAXINTDIG);
+	l_in.len += l_n;
+
+	if ( a_lex->tree && !a_lex->tree->mute )
+		cfg$$record(a_lex->tree, &l_in);
+
+	return	CFG$_BADNUM;
+}
+
+
+
+/*
 **  DESCRIPTION: Skip whitespace and comments, noting the comments.
 **
 **  RETURNS:
@@ -380,7 +447,7 @@ static unsigned	s_number	(
 			)
 {
 const	char	*l_buf = a_lex->src->buf;
-uint32_t	l_len = a_lex->src->len, l_p = a_lex->pos, l_digits = 0, l_base = 10;
+uint32_t	l_len = a_lex->src->len, l_p = a_lex->pos, l_digits = 0, l_base = 10, l_width;
 int		l_neg = 0, l_float = 0, l_pct = 0;
 uint64_t	l_mag = 0, l_lim;
 char		l_tmp[CFG$K_MAXNUM + 1];
@@ -528,8 +595,14 @@ char		l_tmp[CFG$K_MAXNUM + 1];
 	if ( !l_digits )
 		goto	l_bad;
 
-	/* The width of the digits, leading 0s too - the leading 0 of an octal one is its prefix */
-	a_lex->ndig = (uint8_t) ((a_lex->fmt == CFG$K_FMT_OCTZ) ? l_digits - 1 : l_digits);
+	/* The width of the digits, leading 0s too - the leading 0 of an octal one is its prefix; NDIG is
+	** of 8 bits, the writer pads to it: more is refused, never cut */
+	l_width = (a_lex->fmt == CFG$K_FMT_OCTZ) ? l_digits - 1 : l_digits;
+
+	if ( l_width > CFG$K_MAXINTDIG )
+		return	s_wideerr(a_lex, l_width);
+
+	a_lex->ndig = (uint8_t) l_width;
 
 	/* L or LL suffix */
 	if ( (l_p < l_len) && ((l_buf[l_p] | 0x20) == 'l') )

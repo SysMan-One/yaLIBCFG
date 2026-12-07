@@ -1,6 +1,6 @@
 #define	__MODULE__	"CFG_TREE"
-#define	__IDENT__	"X.01-05"
-#define	__REV__		"1.5.0"
+#define	__IDENT__	"X.01-06"
+#define	__REV__		"1.6.0"
 #define	__FAC__		"CFG"
 
 /*
@@ -43,6 +43,9 @@
 **
 **	X.01-05		23-NOV-2026	RRL
 **		DELETE of a setting takes the seconds of it (CFG$M_DUPWARN) with it.
+**
+**	X.01-06		07-DEC-2026	RRL
+**		CFG$FREE frees the texts of the diagnostics kept in the heap (CFG$$ERRCLEAR).
 **
 **--
 */
@@ -275,6 +278,8 @@ CFG$ARENA	*l_ar, *l_next;
 
 	if ( !a_tree )
 		return	STS$K_SUCCESS;
+
+	cfg$$errclear(a_tree, 0);
 
 	for ( l_ar = a_tree->arena; l_ar; l_ar = l_next )
 		{

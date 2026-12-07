@@ -317,8 +317,8 @@ int	main (void)
 		CHECK(sts == CFG$_SKIPPED, "dupwarn: SKIPPED, %08X", sts);
 		CHECK(skipped == 3, "dupwarn: 3 skipped, %u", skipped);
 		CHECK((cfg$diagcount(t, &ne, &nw) & 1) && !ne && (nw == 3), "dupwarn: %u errors, %u warnings", ne, nw);
-		CHECK((t->nerr == 3) && ($SEV(t->err[0].sts) == STS$K_WARN) && strstr(t->err[0].text, "port - the first one is taken") && (t->err[0].line == 2),
-			"dupwarn: %.*s line %u", (int) t->err[0].len, t->err[0].text, t->err[0].line);
+		CHECK((t->nerr == 3) && ($SEV(t->err[0].sts) == STS$K_WARN) && strstr($CFG_ERRTEXT(&t->err[0]), "port - the first one is taken") && (t->err[0].line == 2),
+			"dupwarn: %.*s line %u", (int) t->err[0].len, $CFG_ERRTEXT(&t->err[0]), t->err[0].line);
 		cfg$root(t, &r);
 		CHECK((cfg$get_int(r, "a", &v) & 1) && (v == 1), "dupwarn: a = 1, %d", v);
 		CHECK((cfg$get_int(r, "srv.port", &v) & 1) && (v == 53), "dupwarn: srv.port = 53, %d", v);

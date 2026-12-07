@@ -1,6 +1,6 @@
 #define	__MODULE__	"CFG_PARSE"
-#define	__IDENT__	"X.01-05"
-#define	__REV__		"1.5.0"
+#define	__IDENT__	"X.01-06"
+#define	__REV__		"1.6.0"
 #define	__FAC__		"CFG"
 
 /*
@@ -56,6 +56,10 @@
 **		CFG$M_DUPWARN: a setting written twice is a warning, the first one stands, the
 **		second is read (its syntax counts) and kept as a JUNK node for the write-back,
 **		its name with it (CFG$M_DUPJUNK); what it includes may be included again.
+**
+**	X.01-06		07-DEC-2026	RRL
+**		The "expected ..., found end of file" replaced by UNTERM is taken away by CFG$$ERRCLEAR
+**		(its text may be in the heap now).
 **
 **--
 */
@@ -1254,7 +1258,7 @@ char		*l_str;
 				*/
 				if ( (a_p->lex.tok == CFG$K_TOK_EOF) && s_ateof(a_p) )
 					{
-					a_p->tree->nerr--;
+					cfg$$errclear(a_p->tree, a_p->tree->nerr - 1);
 					return	cfg$$error(a_p->tree, CFG$_UNTERM, a_p->src->no, a_node->line ? a_node->line : 1, a_node->col,
 						cfg$$tokname(l_endtok - 1), strlen(cfg$$tokname(l_endtok - 1)));
 					}

@@ -1,7 +1,7 @@
 #ifndef	__YALIBCFGDEF$H__
 #define	__YALIBCFGDEF$H__	1
 
-#define	__YALIBCFGDEF_IDENT__	"X.01-05ECO02"
+#define	__YALIBCFGDEF_IDENT__	"X.01-06"
 
 /*
 **++
@@ -48,6 +48,14 @@
 **
 **	X.01-05ECO02	1-DEC-2026	RRL
 **		The checks of IP and MAC addresses by $SCAN_FAO of StarLet 1.9.0 (the minimum version of StarLet is 1.9.0 now).
+**
+**	X.01-06		07-DEC-2026	RRL
+**		CFG$DIAG_COUNT, CFG$DIAG_GET, CFG$DIAG_MESSAGE - the diagnostics to the program (TheWorks
+**		50-4); the detail of a diagnostic up to CFG$K_MAXDIAGTXT, a cut marked "... (N more
+**		octets)" (50-11); CFG$_NOMORE, CFG$_TRUNCATED, CFG$M_DIAG_*; CFG$WRITE after CFG$WRITE
+**		writes a change undone in between (49-131).
+**		An integer of more than 255 digits (leading zeros counted) is BADNUM: such a number made
+**		the writer pad over the beginning of its buffer (a stack overflow since X.01-03ECO01).
 **
 **--
 */
@@ -129,6 +137,8 @@ enum	{
 	CFG$K_MSG_ARGLONG,			/* CFGTOOL: an argument over 255 octets		*/
 	CFG$K_MSG_SKIPPED,			/* CFG$M_SKIPERRS: bad settings were skipped	*/
 	CFG$K_MSG_FALLBACK,			/* CFG$M_FALLBACK: the value is not usable	*/
+	CFG$K_MSG_NOMORE,			/* CFG$DIAG_GET: no diagnostic of that number	*/
+	CFG$K_MSG_TRUNCATED,			/* CFG$DIAG_MESSAGE: cut to the buffer, marked	*/
 	CFG$K_MSG_MAX				/* End-Of-List					*/
 	};
 
@@ -181,6 +191,8 @@ enum	{
 #define	CFG$_ARGLONG	$CFGSTS(CFG$K_MSG_ARGLONG,	STS$K_ERROR)
 #define	CFG$_SKIPPED	$CFGSTS(CFG$K_MSG_SKIPPED,	STS$K_INFO)
 #define	CFG$_FALLBACK	$CFGSTS(CFG$K_MSG_FALLBACK,	STS$K_WARN)
+#define	CFG$_NOMORE	$CFGSTS(CFG$K_MSG_NOMORE,	STS$K_WARN)
+#define	CFG$_TRUNCATED	$CFGSTS(CFG$K_MSG_TRUNCATED,	STS$K_INFO)	/* the low bit set: the text is there */
 
 /*
 **  Node types
@@ -251,6 +263,12 @@ enum	{
 #define	CFG$M_TEXT_FLAT		2		/* on one line					*/
 
 /*
+**  Options of CFG$DIAG_MESSAGE
+*/
+#define	CFG$M_DIAG_PREFIX	1		/* "%CFG-E-RANGE, " in front, as CFG$PUTERRS	*/
+#define	CFG$M_DIAG_NOPOS	2		/* without ", <file> line <n> column <m>"	*/
+
+/*
 **  Limits
 */
 #define	CFG$K_MAXNAME		255		/* Longest setting name (ASC)			*/
@@ -259,6 +277,13 @@ enum	{
 #define	CFG$K_MAXFILE		(64U * 1024U * 1024U)	/* Biggest file that is read		*/
 #define	CFG$K_MAXERRS		32		/* Most errors kept in a tree			*/
 #define	CFG$K_MAXDEPTH		256		/* Deepest nesting of values			*/
+#define	CFG$K_MAXDIAGTXT	1024		/* Longest detail of a diagnostic kept (the path, the	*/
+						/* text); longer - cut, "... (N more octets)" at the end */
+#define	CFG$K_CHECKSZ		2048		/* Buffer of a check routine of a schema (A_MSGSZ)	*/
+#define	CFG$K_MAXDIAGMSG	6144		/* CFG$DIAG_MESSAGE: a buffer always big enough (a	*/
+						/* file name over 4096 octets is cut in the middle)	*/
+#define	CFG$K_MINDIAGBUF	32		/* CFG$DIAG_MESSAGE: the smallest buffer (room for the	*/
+						/* mark of a cut and some text); smaller - CFG$_BADARG	*/
 
 #ifdef	__cplusplus
 }

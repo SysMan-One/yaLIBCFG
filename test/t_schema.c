@@ -95,7 +95,7 @@ static char *	run (const char *txt, const CFG$SCHEMA *s, uint32_t opts, unsigned
 			id = idb;
 			}
 
-		fprintf(f, "%s %u:%u %.*s\n", id, t->err[i].line, t->err[i].col, (int) t->err[i].len, t->err[i].text);
+		fprintf(f, "%s %u:%u %.*s\n", id, t->err[i].line, t->err[i].col, (int) t->err[i].len, $CFG_ERRTEXT(&t->err[i]));
 		}
 
 	fclose(f);
@@ -327,11 +327,11 @@ int	main (void)
 		OK(cfg$add(pl, NULL, CFG$K_TYPE_GROUP, &e)); OK(cfg$set_int(e, "id", 2));
 		OK(cfg$add(pl, NULL, CFG$K_TYPE_GROUP, &e)); OK(cfg$set_int(e, "id", 2));
 		CHECK(cfg$validate(t, root_s, NULL, NULL) == CFG$_INVALID, "invalid");
-		CHECK((t->nerr == 1) && strstr(t->err[0].text, "the same as an element added by the program"), "%.*s", (int) t->err[0].len, t->err[0].text);
+		CHECK((t->nerr == 1) && strstr($CFG_ERRTEXT(&t->err[0]), "the same as an element added by the program"), "%.*s", (int) t->err[0].len, $CFG_ERRTEXT(&t->err[0]));
 		cfg$free(t);
 	}
 
-	/* A long key keeps the path whole (as far as the record of a diagnostic keeps it) */
+	/* A long key keeps the path whole (X.01-06: the record keeps it all, it was cut at 160 octets) */
 	{
 		static const CFG$SCHEMA	ns[] = { { .name = "name", .type = CFG$K_TYPE_STRING, .flags = CFG$M_KEY }, { .name = "zz", .type = CFG$K_TYPE_BOOL }, { .name = NULL } };
 		static const CFG$SCHEMA	ne = { .type = CFG$K_TYPE_GROUP, .sub = ns };
@@ -343,7 +343,8 @@ int	main (void)
 		snprintf(txt, sizeof(txt), "l = ( { name = \"%s\"; zz = 1; } );", key);
 		cfg$parse_buf(txt, (uint32_t) strlen(txt), "k", 0, &t);
 		CHECK(cfg$validate(t, ls, NULL, NULL) == CFG$_INVALID, "invalid");
-		CHECK((t->nerr == 1) && (t->err[0].len == 160), "cut to the record");
+		CHECK((t->nerr == 1) && (t->err[0].len > 200) && !t->err[0].more && strstr($CFG_ERRTEXT(&t->err[0]), key)
+			&& strstr($CFG_ERRTEXT(&t->err[0]), "].zz") && !strstr($CFG_ERRTEXT(&t->err[0]), "more octets"), "the long key whole: %u %s", t->err[0].len, $CFG_ERRTEXT(&t->err[0]));
 		cfg$free(t);
 	}
 
@@ -358,7 +359,7 @@ int	main (void)
 		(void) item;
 		cfg$parse_buf(txt, (uint32_t) strlen(txt), "m", 0, &t);
 		CHECK(cfg$validate(t, top, NULL, NULL) == CFG$_INVALID, "self-referencing schema");
-		CHECK((t->nerr == 1) && strstr(t->err[0].text, "menu.items.[0].items.[0].bad"), "%.*s", (int) t->err[0].len, t->err[0].text);
+		CHECK((t->nerr == 1) && strstr($CFG_ERRTEXT(&t->err[0]), "menu.items.[0].items.[0].bad"), "%.*s", (int) t->err[0].len, $CFG_ERRTEXT(&t->err[0]));
 		cfg$free(t);
 	}
 
@@ -453,7 +454,7 @@ int	main (void)
 		cfg$parse_buf(vtyp, (uint32_t) strlen(vtyp), "f", 0, &t);
 		cfg$root(t, &r);
 		CHECK(cfg$validate(t, fr, NULL, NULL) == STS$K_SUCCESS, "vtype: success");
-		CHECK((t->nerr == 1) && strstr(t->err[0].text, "an integer expected, found a string - the default is taken"), "%.*s", (int) t->err[0].len, t->err[0].text);
+		CHECK((t->nerr == 1) && strstr($CFG_ERRTEXT(&t->err[0]), "an integer expected, found a string - the default is taken"), "%.*s", (int) t->err[0].len, $CFG_ERRTEXT(&t->err[0]));
 		v = -1;
 		CHECK((cfg$get_int(r, "s.speed", &v) == CFG$_FALLBACK) && (v == -1), "vtype get: FALLBACK, no value");
 		cfg$free(t);
@@ -488,18 +489,19 @@ int	main (void)
 		}
 	}
 
-	/* A long text of a CFG$M_FALLBACK setting is cut so that its end - what comes of it - stays */
+	/* A long text of a CFG$M_FALLBACK setting (over the 160 octets of X.01-05) is kept whole, its end - what comes of it - too */
 	{
 		static const CFG$KEYWORD	lk[] = { { "alpha-alpha-alpha-alpha", 1 }, { "bravo-bravo-bravo-bravo", 2 }, { "charlie-charlie-charlie", 3 },
 						 { "delta-delta-delta-delta", 4 }, { "echo-echo-echo-echo-echo", 5 }, { "foxtrot-foxtrot-foxtrot", 6 }, { NULL, 0 } };
 		static const CFG$SCHEMA	ls[] = { { .name = "k", .type = CFG$K_TYPE_KWD, .flags = CFG$M_FALLBACK, .kwd = lk }, { .name = NULL } };
-		static const char	sfx[] = "... - the default is taken";
+		static const char	sfx[] = "foxtrot-foxtrot-foxtrot - the default is taken";
 		CFG$TREE	*t;
 
 		cfg$parse_buf("k = \"zulu\";", 11, "c", 0, &t);
 		CHECK(cfg$validate(t, ls, NULL, NULL) == STS$K_SUCCESS, "long soft: success");
-		CHECK((t->nerr == 1) && (t->err[0].len == 160) && !memcmp(t->err[0].text + 160 - (sizeof(sfx) - 1), sfx, sizeof(sfx) - 1),
-			"long soft: %u %.*s", t->err[0].len, (int) t->err[0].len, t->err[0].text);
+		CHECK((t->nerr == 1) && (t->err[0].len > 160) && !t->err[0].more
+			&& !memcmp($CFG_ERRTEXT(&t->err[0]) + t->err[0].len - (sizeof(sfx) - 1), sfx, sizeof(sfx) - 1),
+			"long soft: %u %.*s", t->err[0].len, (int) t->err[0].len, $CFG_ERRTEXT(&t->err[0]));
 		cfg$free(t);
 	}
 
@@ -537,7 +539,7 @@ int	main (void)
 		cfg$parse_buf(txt, (uint32_t) l, "u", 0, &t);
 		CHECK(cfg$validate(t, us, NULL, NULL) == STS$K_SUCCESS, "utf8: success");
 		{
-			const char	*e = strstr(t->err[0].text, "...");
+			const char	*e = strstr($CFG_ERRTEXT(&t->err[0]), "...");
 			CHECK(e && ((uint8_t) e[-1] == 0x96), "utf8: the cut is after a whole character");
 		}
 		cfg$free(t);
@@ -557,10 +559,10 @@ int	main (void)
 		cfg$parse_buf(txt, (uint32_t) l, "l", 0, &t);
 		CHECK(cfg$validate(t, ls, NULL, NULL) == CFG$_INVALID, "long: INVALID");
 		{
-			static const char	want[] = "s = \"abcdefghijklmnopqrstuvwxyzabcdefghijklmnopq...\" is 114 long, allowed 0..64";
+			static const char	want[] = "s = \"abcdefghijklmnopqrstuvwxyzabcdefghijklmnopq... (71 more octets)\" is 114 long, allowed 0..64";
 
-			CHECK((t->nerr == 1) && (t->err[0].len == sizeof(want) - 1) && !memcmp(t->err[0].text, want, sizeof(want) - 1),
-				"long: %.*s", (int) t->err[0].len, t->err[0].text);
+			CHECK((t->nerr == 1) && (t->err[0].len == sizeof(want) - 1) && !memcmp($CFG_ERRTEXT(&t->err[0]), want, sizeof(want) - 1),
+				"long: %.*s", (int) t->err[0].len, $CFG_ERRTEXT(&t->err[0]));
 		}
 		cfg$free(t);
 	}
@@ -572,7 +574,7 @@ int	main (void)
 
 		cfg$parse_buf("x = 1;", 6, "f", 0, &t);
 		CHECK(cfg$validate(t, fs, NULL, NULL) == CFG$_INVALID, "fatal check: INVALID");
-		CHECK((t->nerr == 1) && !strstr(t->err[0].text, "default"), "%.*s", (int) t->err[0].len, t->err[0].text);
+		CHECK((t->nerr == 1) && !strstr($CFG_ERRTEXT(&t->err[0]), "default"), "%.*s", (int) t->err[0].len, $CFG_ERRTEXT(&t->err[0]));
 		cfg$free(t);
 	}
 

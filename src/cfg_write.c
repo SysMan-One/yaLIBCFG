@@ -1,6 +1,6 @@
 #define	__MODULE__	"CFG_WRITE"
-#define	__IDENT__	"X.01-03ECO01"
-#define	__REV__		"1.3.1"
+#define	__IDENT__	"X.01-06"
+#define	__REV__		"1.6.0"
 #define	__FAC__		"CFG"
 
 /*
@@ -49,6 +49,21 @@
 **
 **	X.01-03ECO01	22-NOV-2026	RRL
 **		An integer set keeps the width of its digits.
+**
+**	X.01-06		07-DEC-2026	RRL
+**		CFG$WRITE compares the text of the tree with what the file holds - the text it wrote
+**		last (length and SHA-1), not the text read: a change written and then undone in the
+**		same tree (a node added and deleted, a value set back) reaches the file (TheWorks
+**		49-131); CFG$WRITE_FILE tells a changed included file the same way.
+**		After the critic: CFG$WRITE_FILE into the file of a source of the tree (its main file by its
+**		own name or a link) remembers the text written there too (S_WROTE).  CFG$$ESCAPE_CHAR -
+**		the escape of one octet of a string, for a key of a path made without the heap.
+**		CFG$$INT_TEXT, CFG$$FLOAT_TEXT - the text of an integer, of a double on the stack (were
+**		S_GEN_INT, S_GEN_FLOAT); CFG$$TEXT_DOUBLE (no caller left) is gone.  CFG$K_INTTXT is
+**		264 octets - 255 digits of NDIG and a prefix, a sign, the L - and the padding of the
+**		width stops at the beginning of the buffer: an integer of 79 digits and more (leading
+**		zeros) padded over its beginning (a stack overflow since X.01-03ECO01; the lexer now
+**		refuses an integer over 255 digits).
 **
 **--
 */
@@ -142,6 +157,50 @@ static char	s_lastc	(
 
 
 /*
+**  DESCRIPTION: One octet of a string as it is written between quotes: itself, or its escape.
+**
+**  INPUTS:
+**	a_c:	the octet
+**
+**  OUTPUTS:
+**	a_out:	the text, 4 octets of room
+**
+**  RETURNS:
+**	its length, 1..4
+*/
+uint32_t	cfg$$escape_char	(
+		unsigned char	a_c,
+		char		*a_out
+			)
+{
+static	const char	s_hex[] = "0123456789ABCDEF";
+
+	switch ( a_c )
+		{
+		case '"':	a_out[0] = '\\';	a_out[1] = '"';		return	2;
+		case '\\':	a_out[0] = '\\';	a_out[1] = '\\';	return	2;
+		case '\n':	a_out[0] = '\\';	a_out[1] = 'n';		return	2;
+		case '\r':	a_out[0] = '\\';	a_out[1] = 'r';		return	2;
+		case '\t':	a_out[0] = '\\';	a_out[1] = 't';		return	2;
+		case '\f':	a_out[0] = '\\';	a_out[1] = 'f';		return	2;
+		}
+
+	if ( (a_c < ' ') || (a_c == 0x7F) )
+		{
+		a_out[0] = '\\';
+		a_out[1] = 'x';
+		a_out[2] = s_hex[a_c >> 4];
+		a_out[3] = s_hex[a_c & 0xF];
+		return	4;
+		}
+
+	a_out[0] = (char) a_c;
+	return	1;
+}
+
+
+
+/*
 **  DESCRIPTION: The text of a string value: quoted, escaped.
 **
 **  OUTPUTS:
@@ -157,7 +216,6 @@ unsigned	cfg$$format_string	(
 		uint32_t	*a_outlen
 			)
 {
-static	const char	s_hex[] = "0123456789ABCDEF";
 char		*l_out;
 uint32_t	l_o = 0;
 
@@ -167,29 +225,7 @@ uint32_t	l_o = 0;
 	l_out[l_o++] = '"';
 
 	for ( uint32_t i = 0; i < a_len; i++ )
-		{
-		unsigned char	l_c = (unsigned char) a_str[i];
-
-		switch ( l_c )
-			{
-			case '"':	l_out[l_o++] = '\\';	l_out[l_o++] = '"';	break;
-			case '\\':	l_out[l_o++] = '\\';	l_out[l_o++] = '\\';	break;
-			case '\n':	l_out[l_o++] = '\\';	l_out[l_o++] = 'n';	break;
-			case '\r':	l_out[l_o++] = '\\';	l_out[l_o++] = 'r';	break;
-			case '\t':	l_out[l_o++] = '\\';	l_out[l_o++] = 't';	break;
-			case '\f':	l_out[l_o++] = '\\';	l_out[l_o++] = 'f';	break;
-
-			default:
-				if ( (l_c < ' ') || (l_c == 0x7F) )
-					{
-					l_out[l_o++] = '\\';
-					l_out[l_o++] = 'x';
-					l_out[l_o++] = s_hex[l_c >> 4];
-					l_out[l_o++] = s_hex[l_c & 0xF];
-					}
-				else	l_out[l_o++] = (char) l_c;
-			}
-		}
+		l_o += cfg$$escape_char((unsigned char) a_str[i], l_out + l_o);
 
 	l_out[l_o++] = '"';
 	l_out[l_o] = '\0';
@@ -203,18 +239,28 @@ uint32_t	l_o = 0;
 
 
 /*
-**  DESCRIPTION: The text of an integer in the form it was written in.
+**  DESCRIPTION: The text of an integer in the form it was written in, made on the stack - the writer
+**		and a key of a path made without the heap (CFG_SCHEMA.C) give the same text.
+**
+**  INPUTS:
+**	a_n:	the node, CFG$K_TYPE_INT or _INT64
+**
+**  OUTPUTS:
+**	a_out:	the text, CFG$K_INTTXT octets of room, not zero-terminated
+**
+**  RETURNS:
+**	its length
 */
-static void	s_gen_int	(
-		CFG$OUT		*a_o,
-		CFG$NODE	*a_n
+uint32_t	cfg$$int_text	(
+		CFG$NODE	*a_n,
+		char		*a_out
 			)
 {
 /* By CFG$K_FMT_*: the base and the prefix of the digits */
 static const uint8_t	s_base[] = { 10, 16, 2, 8, 8, 16, 10, 2, 8 };
 static const char	*s_pfx[] = { "", "0x", "0b", "0o", "0", "%X", "%D", "%B", "%O" };
 
-char		l_tmp[80], *l_p = l_tmp + sizeof(l_tmp);
+char		l_tmp[CFG$K_INTTXT], *l_p = l_tmp + sizeof(l_tmp);
 int		l_wide = (a_n->type == CFG$K_TYPE_INT64), l_signed;
 uint32_t	l_fmt = (a_n->fmt < sizeof(s_base)) ? a_n->fmt : CFG$K_FMT_DEC;
 unsigned	l_base = s_base[l_fmt];
@@ -250,7 +296,8 @@ size_t		l_plen;
 	** would make it octal.
 	*/
 	if ( l_fmt != CFG$K_FMT_DEC )
-		while ( ((uint32_t) (l_tmp + sizeof(l_tmp) - l_p) - (uint32_t) (l_wide && (l_fmt != CFG$K_FMT_OCTZ))) < a_n->ndig )
+		while ( (((uint32_t) (l_tmp + sizeof(l_tmp) - l_p) - (uint32_t) (l_wide && (l_fmt != CFG$K_FMT_OCTZ))) < a_n->ndig)
+			&& (l_p > l_tmp + 3) )				/* room for the prefix and the sign stays	*/
 			*--l_p = '0';
 
 	/* 0 in octal with a leading 0: "00", not "0" - that is decimal */
@@ -260,7 +307,22 @@ size_t		l_plen;
 	if ( l_signed && (a_n->v.i < 0) )
 		*--l_p = '-';
 
-	s_put(a_o, l_p, (uint32_t) (l_tmp + sizeof(l_tmp) - l_p));
+	memcpy(a_out, l_p, (size_t) (l_tmp + sizeof(l_tmp) - l_p));
+
+	return	(uint32_t) (l_tmp + sizeof(l_tmp) - l_p);
+}
+
+/*
+**  DESCRIPTION: The text of an integer into the output (CFG$$INT_TEXT).
+*/
+static void	s_gen_int	(
+		CFG$OUT		*a_o,
+		CFG$NODE	*a_n
+			)
+{
+char	l_txt[CFG$K_INTTXT];
+
+	s_put(a_o, l_txt, cfg$$int_text(a_n, l_txt));
 }
 
 
@@ -432,22 +494,28 @@ int	l_up = 0, i;
 **		the same double, always with a '.' or an exponent.  No format strings, no locale:
 **		the digits are those of the exact value (S_EXACT) rounded (S_ROUND); positional
 **		notation for exponents -5..15, else d.ddde+XX - the look of %g that libconfig
-**		writes.
+**		writes.  Made on the stack, no heap.
+**
+**  OUTPUTS:
+**	a_out:	the text, CFG$K_FLTTXT octets of room, not zero-terminated
+**
+**  RETURNS:
+**	its length
 */
-static void	s_gen_float	(
-		CFG$OUT		*a_o,
-		double		a_val
+uint32_t	cfg$$float_text	(
+		double		a_val,
+		char		*a_out
 			)
 {
-char		l_exact[CFG$K_MAXDIG], l_dig[24], l_tmp[64], l_exp[8];
+char		l_exact[CFG$K_MAXDIG], l_dig[24], l_tmp[CFG$K_FLTTXT], l_exp[8];
 int		l_nex = 0, l_dex = 0, l_dec = 0, l_nd = 0, l_x, l_o = 0, l_e = 0, l_neg = signbit(a_val) ? 1 : 0;
 locale_t	l_cloc = (locale_t) cfg$$cloc();
 double		l_abs = fabs(a_val);
 
 	if ( a_val == 0.0 )
 		{
-		s_puts(a_o, l_neg ? "-0.0" : "0.0");
-		return;
+		memcpy(a_out, l_neg ? "-0.0" : "0.0", 4 - (uint32_t) !l_neg);
+		return	4 - (uint32_t) !l_neg;
 		}
 
 	s_exact(l_abs, l_exact, &l_nex, &l_dex);
@@ -545,7 +613,22 @@ double		l_abs = fabs(a_val);
 			l_tmp[l_o++] = l_exp[--l_e];
 		}
 
-	s_put(a_o, l_tmp, (uint32_t) l_o);
+	memcpy(a_out, l_tmp, (size_t) l_o);
+
+	return	(uint32_t) l_o;
+}
+
+/*
+**  DESCRIPTION: The text of a floating number into the output (CFG$$FLOAT_TEXT).
+*/
+static void	s_gen_float	(
+		CFG$OUT		*a_o,
+		double		a_val
+			)
+{
+char	l_txt[CFG$K_FLTTXT];
+
+	s_put(a_o, l_txt, cfg$$float_text(a_val, l_txt));
 }
 
 
@@ -887,49 +970,6 @@ CFG$OUT	l_o;
 
 	*a_buf = l_o.p;
 	*a_len = l_o.len;
-
-	return	STS$K_SUCCESS;
-}
-
-
-
-/*
-**  DESCRIPTION: The text of a floating number (as the writer makes it) into a buffer of the
-**		caller - for the diagnostics of a schema.
-**
-**  RETURNS:
-**	STS$K_SUCCESS, CFG$_NOMEM, CFG$_TOOBIG - the buffer is too small
-*/
-unsigned	cfg$$text_double	(
-		double		a_val,
-		char		*a_buf,
-		uint32_t	a_bufsz,
-		uint32_t	*a_len
-			)
-{
-CFG$OUT	l_o;
-
-	memset(&l_o, 0, sizeof(l_o));
-	l_o.sts = STS$K_SUCCESS;
-	l_o.nl = "\n";
-
-	s_gen_float(&l_o, a_val);
-
-	if ( !(1 & l_o.sts) )
-		{
-		free(l_o.p);
-		return	l_o.sts;
-		}
-
-	if ( l_o.len + 1 > a_bufsz )
-		{
-		free(l_o.p);
-		return	CFG$_TOOBIG;
-		}
-
-	memcpy(a_buf, l_o.p, l_o.len + 1);
-	*a_len = l_o.len;
-	free(l_o.p);
 
 	return	STS$K_SUCCESS;
 }
@@ -1503,7 +1543,65 @@ l_fail:
 
 
 /*
-**  DESCRIPTION: Write back every source of the tree whose text has changed, each into its own
+**  DESCRIPTION: Is the text of a source made from the tree not what its file holds?  The file holds
+**		the text read (BUF) until CFG$WRITE puts a new one there; from then on it is that one
+**		(its length and SHA-1 are kept): a change written and then undone in the tree - a node
+**		added and deleted, a value set and set back - is a change of the file again.
+**
+**  INPUTS:
+**	a_src:		the source
+**	a_buf,a_len:	the text made from the tree (CFG$WRITE_BUF)
+**
+**  RETURNS:
+**	1 - the file must be written; 0 - it holds this text
+*/
+static int	s_differs	(
+	const	CFG$SRC		*a_src,
+	const	char		*a_buf,
+		uint32_t	a_len
+			)
+{
+CFG$SHA1	l_ctx;
+uint8_t		l_sha[20];
+
+	if ( !a_src->written )
+		return	(a_len != a_src->len) || memcmp(a_buf, a_src->buf, a_len);
+
+	if ( a_len != a_src->wlen )
+		return	1;
+
+	cfg$$sha1_init(&l_ctx);
+	cfg$$sha1_update(&l_ctx, a_buf, a_len);
+	cfg$$sha1_final(&l_ctx, l_sha);
+
+	return	memcmp(l_sha, a_src->wsha, sizeof(l_sha)) != 0;
+}
+
+
+
+/*
+**  DESCRIPTION: A text has been put into the file of a source: remember its length and SHA-1 (S_DIFFERS).
+*/
+static void	s_wrote	(
+		CFG$SRC		*a_src,
+	const	char		*a_buf,
+		uint32_t	a_len
+			)
+{
+CFG$SHA1	l_ctx;
+
+	cfg$$sha1_init(&l_ctx);
+	cfg$$sha1_update(&l_ctx, a_buf, a_len);
+	cfg$$sha1_final(&l_ctx, a_src->wsha);
+	a_src->wlen = a_len;
+	a_src->written = 1;
+}
+
+
+
+/*
+**  DESCRIPTION: Write back every source of the tree whose text differs from what its file holds
+**		(the text read, or the one this routine wrote last - S_DIFFERS), each into its own
 **		file.
 **
 **  RETURNS:
@@ -1516,17 +1614,21 @@ unsigned	cfg$write	(
 char		*l_buf;
 uint32_t	l_len;
 unsigned	l_sts;
+CFG$SRC		*l_src;
 
 	if ( !a_tree )
 		return	CFG$_BADARG;
 
 	for ( uint32_t i = 0; i < a_tree->nsrc; i++ )
 		{
+		l_src = a_tree->src[i];
+
 		if ( !(1 & (l_sts = cfg$write_buf(a_tree, i, &l_buf, &l_len))) )
 			return	l_sts;
 
-		if ( (l_len != a_tree->src[i]->len) || memcmp(l_buf, a_tree->src[i]->buf, l_len) )
-			l_sts = s_save(a_tree, a_tree->src[i]->path, l_buf, l_len);
+		/* The file holds this text now: the next CFG$WRITE compares with it */
+		if ( s_differs(l_src, l_buf, l_len) && (1 & (l_sts = s_save(a_tree, l_src->path, l_buf, l_len))) )
+			s_wrote(l_src, l_buf, l_len);
 
 		free(l_buf);
 
@@ -1551,7 +1653,7 @@ unsigned	cfg$write_file	(
 	const	char		*a_path
 			)
 {
-char		*l_buf;
+char		*l_buf, l_real[PATH_MAX];
 uint32_t	l_len;
 unsigned	l_sts;
 
@@ -1564,7 +1666,7 @@ unsigned	l_sts;
 		if ( !(1 & (l_sts = cfg$write_buf(a_tree, i, &l_buf, &l_len))) )
 			return	l_sts;
 
-		l_sts = ((l_len != a_tree->src[i]->len) || memcmp(l_buf, a_tree->src[i]->buf, l_len)) ? CFG$_INCMODIFIED : STS$K_SUCCESS;
+		l_sts = s_differs(a_tree->src[i], l_buf, l_len) ? CFG$_INCMODIFIED : STS$K_SUCCESS;
 		free(l_buf);
 
 		if ( !(1 & l_sts) )
@@ -1574,7 +1676,15 @@ unsigned	l_sts;
 	if ( !(1 & (l_sts = cfg$write_buf(a_tree, 0, &l_buf, &l_len))) )
 		return	l_sts;
 
-	l_sts = s_save(a_tree, a_path, l_buf, l_len);
+	/*
+	** The file written may be a source of the tree itself - its main file under another name, a
+	** link to it: it holds this text now, and the next CFG$WRITE must compare with it (S_DIFFERS)
+	*/
+	if ( (1 & (l_sts = s_save(a_tree, a_path, l_buf, l_len))) && realpath(a_path, l_real) )
+		for ( uint32_t i = 0; i < a_tree->nsrc; i++ )
+			if ( a_tree->src[i]->real && !strcmp(a_tree->src[i]->real, l_real) )
+				s_wrote(a_tree->src[i], l_buf, l_len);
+
 	free(l_buf);
 
 	return	l_sts;

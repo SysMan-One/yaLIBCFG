@@ -1,6 +1,6 @@
 #define	__MODULE__	"CFG_SCHEMA"
-#define	__IDENT__	"X.01-05ECO02"
-#define	__REV__		"1.5.2"
+#define	__IDENT__	"X.01-06"
+#define	__REV__		"1.6.0"
 #define	__FAC__		"CFG"
 
 /*
@@ -55,6 +55,28 @@
 **		zero in an IPv4 octet, one separator in a MAC), the copy into a temporary buffer of 64 octets
 **		and its limit on the length of an address are gone.
 **
+**	X.01-06		07-DEC-2026	RRL
+**		No silent cut of a diagnostic (TheWorks 50-11): the record keeps up to CFG$K_MAXDIAGTXT
+**		octets (was 160), the check routine gets CFG$K_CHECKSZ octets (and may tell the whole
+**		length of a longer text), what does not fit anywhere on the way (S_ADD) is counted and
+**		the record ends in "... (N more octets)" before " - the default is taken" (CFG$$RECORD).
+**		The path, the value shown and the node go into the record for CFG$DIAG_GET (50-4).
+**		The path is no longer cut at 1024 octets (S_PUSH): it grows as needed (S_PATHADD), the
+**		key of a list goes into it whole, and a path over CFG$K_MAXDIAGPATH is shortened in the
+**		middle when shown, "... (N more octets) ...", N in the MORE of the record (CFG$$CUTMID).
+**		After the second critic: a long value is shortened with "... (N more octets)" (was a bare
+**		"...") and the mark goes into CFG$CUT; a path lost to a failed realloc is marked at its
+**		end, where the loss is (S_PATHADD, S_DIAGX); the key of a list element is made without
+**		the heap when CFG$$TEXT_FLAT has no memory (S_PATHKEY); a value that cannot be made is
+**		"?" and CFG$VALIDATE returns CFG$_NOMEM; CFG$TEXT stops at its first overflow (FULL).
+**		After the third critic: "(value not shown: no memory)" in place of "?"; a value is
+**		shortened only when the mark makes it shorter; S_PATHKEY escapes a string key as
+**		CFG$$FORMAT_STRING does (CFG$$ESCAPE_CHAR).  After the fourth critic: S_PATHKEY and
+**		S_ADDFLOAT make a number on the stack as the writer makes it (CFG$$INT_TEXT,
+**		CFG$$FLOAT_TEXT) - the form of an integer kept, nothing to fail, no "?".
+**		After the fifth critic: the bounds FMIN, FMAX of a float range must be finite - an
+**		infinity or a NaN is CFG$_BADSCHEMA (the diagnostic text was garbage).
+**
 **--
 */
 
@@ -62,6 +84,7 @@
 #include	<stdlib.h>
 #include	<string.h>
 #include	<strings.h>
+#include	<math.h>
 
 #include	"cfg_int.h"
 
@@ -70,9 +93,15 @@
 #define	$ISSTRTYPE(t)	( ((t) == CFG$K_TYPE_STRING) || (((t) >= CFG$K_TYPE_KWD) && ((t) <= CFG$K_TYPE_MAC)) )
 #define	$ISSCALARTYPE(t) ( (((t) >= CFG$K_TYPE_INT) && ((t) <= CFG$K_TYPE_STRING)) || $ISSTRTYPE(t) )
 
-#define	CFG$K_MAXPATH		1024		/* longest path kept for a diagnostic		*/
+#define	CFG$K_MAXPATH		1024		/* a text after the path in a diagnostic (CFG$TEXT) */
+#define	CFG$K_MAXDIAGPATH	512		/* longest path shown in a diagnostic, a longer one is	*/
+#define	CFG$K_PATHHEAD		128		/* cut in the middle: its first octets kept, its end	*/
+#define	CFG$K_PATHINI		256		/* the first size of the path, it grows as needed	*/
 #define	CFG$K_MAXSDEPTH		64		/* deepest schema (an entry seen before ends a path) */
-#define	CFG$K_MAXVALTXT		48		/* longest value shown in a diagnostic, "..." included */
+#define	CFG$K_MAXVALTXT		48		/* a value is shortened to its first 48 - 3 octets (44 and	*/
+						/* the closing quote for a string) and the mark "... (N more	*/
+						/* octets)" - when that is shorter: from 66 octets (S_ADDVALUE) */
+#define	CFG$K_NOVALUE		"(value not shown: no memory)"
 
 typedef	struct cfg_val_t {
 	CFG$TREE	*tree;
@@ -83,19 +112,40 @@ typedef	struct cfg_val_t {
 	int		hasbase;			/* checked (S_SEQ) - see S_NODE			*/
 	int		soft;				/* the node is of a CFG$M_FALLBACK entry: an	*/
 	uint32_t	nsoft;				/* error is a warning; how many of them		*/
-	uint32_t	plen;
-	char		path[CFG$K_MAXPATH + 1];
+	uint32_t	plen,				/* the path to the node, whole (malloc, grows)	*/
+			psize;
+	char		*path;
+	size_t		plost;				/* octets of the path a failed realloc lost	*/
+	int		nomem;				/* a failed allocation: CFG$VALIDATE - CFG$_NOMEM */
+	char		chk[CFG$K_CHECKSZ + 2];		/* ": " and the text of a check routine		*/
 } CFG$VAL;
 
+typedef	struct cfg_pmark_t {				/* S_PUSH gives it, S_POP takes it back		*/
+	uint32_t	plen;
+	size_t		plost;
+} CFG$PMARK;
+
 typedef	struct cfg_text_t {
-	char		buf[CFG$K_MAXPATH];		/* a step of a path, a text; the record of a	*/
-	uint32_t	len;				/* diagnostic keeps the first 160 octets	*/
+	char		buf[CFG$K_MAXPATH];		/* the text after the path			*/
+	uint32_t	len;
+	size_t		more;				/* octets that did not fit in BUF: once one did	*/
+	int		full,				/* not, nothing more goes in (the loss is at	*/
+							/* the end, where the record puts its mark)	*/
+			nomem;				/* a value could not be made: CFG$K_NOVALUE shown */
+	int		hasval;				/* S_ADDVALUE has put the value of the node at	*/
+	uint32_t	vbeg,				/* VBEG						*/
+			vlen;
+	uint32_t	ncut;				/* the mark of a value shortened (S_ADDVALUE)	*/
+	CFG$CUT		cut[1];
 } CFG$TEXT;
+
+#define	$TEXTRESET(t)	do { (t)->len = 0; (t)->more = 0; (t)->full = 0; (t)->hasval = 0; (t)->ncut = 0; } while ( 0 )
 
 
 
 /*
-**  DESCRIPTION: Append to the text of a diagnostic; what does not fit is cut.
+**  DESCRIPTION: Append to the text of a diagnostic; what does not fit is cut and counted in MORE -
+**		the record marks it (CFG$$RECORD).
 */
 static void	s_add	(
 		CFG$TEXT	*a_t,
@@ -103,8 +153,24 @@ static void	s_add	(
 		uint32_t	a_len
 			)
 {
+	if ( a_t->full )
+		{
+		a_t->more += a_len;
+		return;
+		}
+
 	if ( a_len > sizeof(a_t->buf) - a_t->len )
+		{
+		a_t->more += a_len - (sizeof(a_t->buf) - a_t->len);
 		a_len = (uint32_t) (sizeof(a_t->buf) - a_t->len);
+		a_t->full = 1;
+
+		while ( a_len && ((a_str[a_len] & 0xC0) == 0x80) )	/* Not in the middle of a UTF-8 character */
+			{
+			a_len--;
+			a_t->more++;
+			}
+		}
 
 	memcpy(a_t->buf + a_t->len, a_str, a_len);
 	a_t->len += a_len;
@@ -136,18 +202,20 @@ static void	s_addfloat	(
 		double		a_val
 			)
 {
-char		l_num[64];
-uint32_t	l_len = 0;
+char		l_num[CFG$K_FLTTXT];
 
-	if ( 1 & cfg$$text_double(a_val, l_num, sizeof(l_num), &l_len) )
-		s_add(a_t, l_num, l_len);
+	s_add(a_t, l_num, cfg$$float_text(a_val, l_num));	/* on the stack: nothing can fail	*/
 }
 
 /*
-**  The value of a node, as in a file. With A_SHORT a long one is shortened to CFG$K_MAXVALTXT octets,
-**  the cut marked "..." (and the closing quote of a string kept): what follows the value in the text
-**  - the length, the range, the words allowed - must survive the cut of the record to its 160 octets.
-**  The key in a step of a path is never shortened: it names the element.
+**  The value of a node, as in a file. With A_SHORT a long one is shortened to its first CFG$K_MAXVALTXT - 3
+**  octets (a string: 44 and its closing quote) and the mark "... (N more octets)", N exact (the closing quote of a string kept and not
+**  counted): what follows the value in the text - the length, the range, the words allowed - is what
+**  the user needs, and a long value would push it past the end of the record (CFG$K_MAXDIAGTXT).  The
+**  mark goes into CUT (the record counts it in MORE).  With A_SHORT the place of the value is noted
+**  for CFG$DIAG_GET.  A value that cannot be made (no memory) is shown "(value not shown: no memory)",
+**  NOMEM set (CFG$VALIDATE returns CFG$_NOMEM); its length is not known, so MORE does not count it.
+**  A value only a little over CFG$K_MAXVALTXT, that the mark would not make shorter, is shown whole.
 */
 static void	s_addvalue	(
 		CFG$TEXT	*a_t,
@@ -155,38 +223,182 @@ static void	s_addvalue	(
 		int		a_short
 			)
 {
-char		*l_txt;
-uint32_t	l_len;
+char		*l_txt, l_mark[CFG$K_MARKSZ];
+fao_desc_t	l_dsc = $FAO_DESC(l_mark);
+unsigned short	l_mlen = 0;
+uint32_t	l_len, l_beg = a_t->len, l_str = 0, l_keep = 0;
 
 	if ( !(1 & cfg$$text_flat(a_n, 0, &l_txt, &l_len)) )
+		{
+		a_t->nomem = 1;
+		s_adds(a_t, CFG$K_NOVALUE);
 		return;
+		}
 
-	if ( !a_short || (l_len <= CFG$K_MAXVALTXT) )
-		s_add(a_t, l_txt, l_len);
-	else	{
-		int		l_str = (l_txt[0] == '"');
-		uint32_t	l_keep = CFG$K_MAXVALTXT - 3 - (uint32_t) l_str;
+	if ( a_short && (l_len > CFG$K_MAXVALTXT) )
+		{
+		l_str = (l_txt[0] == '"') && (l_txt[l_len - 1] == '"');
+		l_keep = CFG$K_MAXVALTXT - 3 - l_str;
 
 		while ( l_keep && ((l_txt[l_keep] & 0xC0) == 0x80) )		/* Not in the middle of a UTF-8 character */
 			l_keep--;
 
+		$FAO("... (!UL more octets)", &l_mlen, &l_dsc, l_len - l_keep - l_str);
+		}
+
+	/*
+	** Whole: not asked to shorten, or the mark would not make it shorter, or the mark could not be
+	** told - no room for it in CUT, or the text would not take it whole (a value is the first thing
+	** of its text after " = ", so that does not happen; were it to, S_ADD counts what is lost)
+	*/
+	if ( !l_mlen || (l_keep + l_mlen + l_str >= l_len) || a_t->full || (a_t->ncut >= $ARRSZ(a_t->cut))
+		|| (a_t->len + l_keep + l_mlen + l_str > sizeof(a_t->buf)) )
+		s_add(a_t, l_txt, l_len);
+	else	{
 		s_add(a_t, l_txt, l_keep);
-		s_adds(a_t, l_str ? "...\"" : "...");
+		a_t->cut[a_t->ncut].beg = a_t->len;
+		a_t->cut[a_t->ncut].len = l_mlen;
+		a_t->cut[a_t->ncut++].lost = l_len - l_keep - l_str;
+		s_add(a_t, l_mark, l_mlen);
+		s_add(a_t, "\"", l_str);
 		}
 
 	free(l_txt);
+
+	if ( a_short && !a_t->full )
+		{
+		a_t->hasval = 1;
+		a_t->vbeg = l_beg;
+		a_t->vlen = a_t->len - l_beg;
+		}
 }
 
 
 
 /*
-**  DESCRIPTION: Record a diagnostic at a node: the path first, then the rest of the text.
+**  DESCRIPTION: Record a diagnostic at a node: the path first, then the rest of the text.  Nothing is
+**		cut here: the record takes up to CFG$K_MAXDIAGTXT octets and marks a longer text
+**		"... (N more octets)", N counting what was lost before too (A_MORE).
+**
+**  INPUTS:
+**	a_v:		the validation
+**	a_sts:		condition value
+**	a_n:		the node it is about (its position is taken)
+**	a_txt,a_len:	the text after the path, or NULL
+**	a_more:		octets of that text lost at its end before (a buffer that was too small)
+**	a_cut,a_ncut:	the marks in that text (a value shortened), in its order
+**	a_hasval:	the text shows the value of the node at A_VBEG, A_VLEN octets
+**
+**  The path: a long one is cut in the middle (CFG$$CUTMID), and a part of it lost to a failed
+**  realloc (S_PATHADD, PLOST) is marked where it was lost - at its end - "... (N more octets)".
+*/
+static void	s_diagx	(
+		CFG$VAL		*a_v,
+		unsigned	a_sts,
+		CFG$NODE	*a_n,
+	const	char		*a_txt,
+		uint32_t	a_len,
+		size_t		a_more,
+	const	CFG$CUT		*a_cut,
+		uint32_t	a_ncut,
+		int		a_hasval,
+		uint32_t	a_vbeg,
+		uint32_t	a_vlen
+			)
+{
+static	const char	s_sfx[] = " - the default is taken";
+char		l_all[CFG$K_MAXDIAGPATH + CFG$K_MARKSZ + CFG$K_CHECKSZ + 16];
+uint32_t	l_plen;
+CFG$ERRIN	l_in = { .sts = a_sts, .srcno = a_n->srcno, .line = a_n->line, .col = a_n->col, .haspos = 1, .text = l_all,
+			.more = a_more, .haspath = 1, .node = a_n };
+CFG$CUT		l_cut;
+
+	/* The path: a long one (a long key) is cut in the middle - its end names the setting */
+	if ( a_v->plen || a_v->plost )
+		{
+		memset(&l_cut, 0, sizeof(l_cut));
+		l_plen = a_v->plen ? cfg$$cutmid(a_v->path, a_v->plen, CFG$K_MAXDIAGPATH, CFG$K_PATHHEAD, l_all, &l_cut) : 0;
+
+		if ( l_cut.lost )
+			l_in.cut[l_in.ncut++] = l_cut;
+
+		if ( a_v->plost )
+			{
+			fao_desc_t	l_dsc = { CFG$K_MARKSZ, 0, 0, l_all + l_plen };
+			unsigned short	l_mlen = 0;
+
+			$FAO("... (!UL more octets)", &l_mlen, &l_dsc, (uint32_t) a_v->plost);
+			l_in.cut[l_in.ncut].beg = l_plen;
+			l_in.cut[l_in.ncut].len = l_mlen;
+			l_in.cut[l_in.ncut++].lost = (uint32_t) a_v->plost;
+			l_plen += l_mlen;
+			}
+
+		l_in.pathlen = l_plen;
+		}
+	else	{
+		memcpy(l_all, "(the file)", 10);
+		l_plen = 10;
+		}
+
+	if ( a_len > sizeof(l_all) - l_plen )		/* never: TXT is a CFG$TEXT or the buffer of a check */
+		{
+		l_in.more += a_len - (sizeof(l_all) - l_plen);
+		a_len = (uint32_t) (sizeof(l_all) - l_plen);
+		}
+
+	if ( a_txt && a_len )
+		memcpy(l_all + l_plen, a_txt, a_len);
+
+	for ( uint32_t i = 0; a_txt && (i < a_ncut) && (l_in.ncut < $ARRSZ(l_in.cut)) && (a_cut[i].beg + a_cut[i].len <= a_len); i++ )
+		{
+		l_in.cut[l_in.ncut] = a_cut[i];
+		l_in.cut[l_in.ncut++].beg += l_plen;
+		}
+
+	l_in.len = l_plen + a_len;
+
+	if ( a_txt && a_hasval )
+		{
+		l_in.hasval = 1;
+		l_in.vbeg = l_plen + a_vbeg;
+		l_in.vlen = a_vlen;
+		}
+
+	/*
+	** A setting of a CFG$M_FALLBACK entry: not an error but a warning, and the user is told what
+	** comes of it - the tail survives a cut (CFG$$RECORD puts the mark before it).
+	*/
+	if ( a_v->soft && ($SEV(a_sts) == STS$K_ERROR) )
+		{
+		l_in.sfx = s_sfx;
+		l_in.sfxlen = (uint32_t) (sizeof(s_sfx) - 1);
+		a_sts = (a_sts & ~0x7U) | STS$K_WARN;
+		l_in.sts = a_sts;
+		a_v->nsoft++;
+		}
+
+	/* The root (or a node the program made) has no position: the beginning of its file */
+	if ( !l_in.line )
+		l_in.line = l_in.col = 1;
+
+	if ( !a_v->tree->mute )
+		cfg$$record(a_v->tree, &l_in);
+
+	a_v->ndiag++;
+
+	if ( ($SEV(a_sts) == STS$K_ERROR) || ($SEV(a_sts) == STS$K_FATAL) )
+		a_v->nerrors++;
+}
+
+/*
+**  DESCRIPTION: Record a diagnostic at a node with the text of a CFG$TEXT (S_DIAGX).
 **
 **  INPUTS:
 **	a_v:	the validation
 **	a_sts:	condition value
-**	a_n:	the node it is about (its position is taken)
-**	a_t:	the text after the path, or NULL
+**	a_n:	the node it is about
+**	a_t:	the text after the path (what did not fit in it is counted in MORE), or NULL
 */
 static void	s_diag	(
 		CFG$VAL		*a_v,
@@ -195,83 +407,147 @@ static void	s_diag	(
 		CFG$TEXT	*a_t
 			)
 {
-CFG$TEXT	l_all = { .len = 0 };
-uint32_t	l_line = a_n->line, l_col = a_n->col;
-
-	s_add(&l_all, a_v->plen ? a_v->path : "(the file)", a_v->plen ? a_v->plen : 10);
+	if ( a_t && a_t->nomem )
+		a_v->nomem = 1;
 
 	if ( a_t )
-		s_add(&l_all, a_t->buf, a_t->len);
-
-	/*
-	** A setting of a CFG$M_FALLBACK entry: not an error but a warning, and the user is told what
-	** comes of it - the end of the text survives the cut to the size of the record.
-	*/
-	if ( a_v->soft && ($SEV(a_sts) == STS$K_ERROR) )
-		{
-		static const char	l_sfx[] = " - the default is taken";
-		const uint32_t		l_max = (uint32_t) sizeof(((CFG$ERR *) 0)->text);
-
-		if ( l_all.len + sizeof(l_sfx) - 1 > l_max )
-			{
-			l_all.len = l_max - (uint32_t) (sizeof(l_sfx) - 1) - 3;
-
-			while ( l_all.len && ((l_all.buf[l_all.len] & 0xC0) == 0x80) )	/* Not in the middle of a UTF-8 character */
-				l_all.len--;
-
-			s_adds(&l_all, "...");
-			}
-
-		s_add(&l_all, l_sfx, (uint32_t) (sizeof(l_sfx) - 1));
-		a_sts = (a_sts & ~0x7U) | STS$K_WARN;
-		a_v->nsoft++;
-		}
-
-	/* The root (or a node the program made) has no position: the beginning of its file */
-	if ( !l_line )
-		l_line = l_col = 1;
-
-	cfg$$error(a_v->tree, a_sts, a_n->srcno, l_line, l_col, l_all.buf, l_all.len);
-
-	a_v->ndiag++;
-
-	if ( ($SEV(a_sts) == STS$K_ERROR) || ($SEV(a_sts) == STS$K_FATAL) )
-		a_v->nerrors++;
+		s_diagx(a_v, a_sts, a_n, a_t->buf, a_t->len, a_t->more, a_t->cut, a_t->ncut, a_t->hasval, a_t->vbeg, a_t->vlen);
+	else	s_diagx(a_v, a_sts, a_n, NULL, 0, 0, NULL, 0, 0, 0, 0);
 }
 
 
 
 /*
-**  DESCRIPTION: Add a step to the path ("a", ".b", ".[2]", ".[id=9]"); give the old length back.
+**  DESCRIPTION: Append octets to the path, which grows as needed: nothing of it is cut here (a long
+**		one is shortened in the middle, marked, when a diagnostic shows it - S_DIAGX).  A
+**		failed realloc counts the octets in PLOST (the diagnostic tells them) and makes
+**		CFG$VALIDATE return CFG$_NOMEM.
 */
-static uint32_t	s_push	(
+static void	s_pathadd	(
+		CFG$VAL		*a_v,
+	const	char		*a_str,
+		uint32_t	a_len
+			)
+{
+char		*l_new;
+uint32_t	l_size = a_v->psize;
+
+	/* Once a part is lost, the rest of this path goes with it: the gap is at its end (S_DIAGX) */
+	if ( a_v->plost )
+		{
+		a_v->plost += a_len;
+		return;
+		}
+
+	if ( a_v->plen + a_len + 1 > l_size )
+		{
+		while ( l_size < a_v->plen + a_len + 1 )
+			l_size = l_size ? l_size * 2 : CFG$K_PATHINI;
+
+		if ( !(l_new = realloc(a_v->path, l_size)) )
+			{
+			a_v->plost += a_len;
+			a_v->nomem = 1;
+			return;
+			}
+
+		a_v->path = l_new;
+		a_v->psize = l_size;
+		}
+
+	memcpy(a_v->path + a_v->plen, a_str, a_len);
+	a_v->plen += a_len;
+	a_v->path[a_v->plen] = '\0';
+}
+
+
+
+/*
+**  DESCRIPTION: The value of the key of a list element into the path when CFG$$TEXT_FLAT has no
+**		memory for it: made on the stack - a string in quotes, escaped as CFG$$FORMAT_STRING
+**		escapes it, a number as the writer makes it - its form kept (CFG$$INT_TEXT,
+**		CFG$$FLOAT_TEXT): the same path as with the heap; a boolean as in a file.
+**		Nothing of the key is lost; CFG$VALIDATE returns CFG$_NOMEM.
+*/
+static void	s_pathkey	(
+		CFG$VAL		*a_v,
+		CFG$NODE	*a_k
+			)
+{
+char		l_num[CFG$K_INTTXT];			/* the bigger of CFG$K_INTTXT, CFG$K_FLTTXT	*/
+
+	a_v->nomem = 1;
+
+	switch ( a_k->type )
+		{
+		case	CFG$K_TYPE_STRING:			/* escaped as CFG$$FORMAT_STRING does it	*/
+			{
+			char		l_esc[256];
+			uint32_t	l_el = 0;
+
+			s_pathadd(a_v, "\"", 1);
+
+			for ( uint32_t i = 0; i < a_k->v.s.len; i++ )
+				{
+				l_el += cfg$$escape_char((unsigned char) a_k->v.s.ptr[i], l_esc + l_el);
+
+				if ( l_el > sizeof(l_esc) - 4 )
+					{
+					s_pathadd(a_v, l_esc, l_el);
+					l_el = 0;
+					}
+				}
+
+			s_pathadd(a_v, l_esc, l_el);
+			s_pathadd(a_v, "\"", 1);
+			break;
+			}
+
+		case	CFG$K_TYPE_BOOL:
+			s_pathadd(a_v, a_k->v.b ? "true" : "false", a_k->v.b ? 4 : 5);
+			break;
+
+		case	CFG$K_TYPE_FLOAT:			/* as the writer makes it, on the stack	*/
+			s_pathadd(a_v, l_num, cfg$$float_text(a_k->v.f, l_num));
+			break;
+
+		default:				/* an integer in the form it was written in	*/
+			s_pathadd(a_v, l_num, cfg$$int_text(a_k, l_num));
+		}
+}
+
+
+
+/*
+**  DESCRIPTION: Begin a step of the path ("a", ".b", ".[2]", ".[id=9]" - the rest of a step of a
+**		list S_SEQ appends); give the old state back for S_POP.
+*/
+static CFG$PMARK	s_push	(
 		CFG$VAL		*a_v,
 	const	char		*a_step,
 		uint32_t	a_len
 			)
 {
-uint32_t	l_old = a_v->plen;
+CFG$PMARK	l_old = { a_v->plen, a_v->plost };
 
-	if ( a_v->plen && (a_v->plen < CFG$K_MAXPATH) )
-		a_v->path[a_v->plen++] = '.';
+	if ( a_v->plen || a_v->plost )
+		s_pathadd(a_v, ".", 1);
 
-	if ( a_len > CFG$K_MAXPATH - a_v->plen )
-		a_len = CFG$K_MAXPATH - a_v->plen;
-
-	memcpy(a_v->path + a_v->plen, a_step, a_len);
-	a_v->plen += a_len;
-	a_v->path[a_v->plen] = '\0';
+	s_pathadd(a_v, a_step, a_len);
 
 	return	l_old;
 }
 
 static void	s_pop	(
 		CFG$VAL		*a_v,
-		uint32_t	a_old
+		CFG$PMARK	a_old
 			)
 {
-	a_v->plen = a_old;
-	a_v->path[a_old] = '\0';
+	a_v->plen = a_old.plen;
+	a_v->plost = a_old.plost;
+
+	if ( a_v->path )
+		a_v->path[a_v->plen] = '\0';
 }
 
 
@@ -397,7 +673,9 @@ int	l_keys = 0;
 		&& !((a_e->type == CFG$K_TYPE_FLOAT) && (a_e->flags & CFG$M_RANGE)) )
 		return	CFG$_BADSCHEMA;
 
-	if ( (a_e->type == CFG$K_TYPE_FLOAT) && (a_e->flags & CFG$M_RANGE) && (a_e->fmin > a_e->fmax) )
+	/* The bounds of a float: finite numbers (an infinity or a NaN cannot be told, nor compared) */
+	if ( (a_e->type == CFG$K_TYPE_FLOAT) && (a_e->flags & CFG$M_RANGE)
+		&& (!isfinite(a_e->fmin) || !isfinite(a_e->fmax) || (a_e->fmin > a_e->fmax)) )
 		return	CFG$_BADSCHEMA;
 
 	if ( (a_e->type == CFG$K_TYPE_LIST) || (a_e->type == CFG$K_TYPE_ARRAY) )
@@ -633,7 +911,7 @@ unsigned	l_sts;
 			s_adds(&l_t, "..");
 			s_addnum(&l_t, a_e->max);
 			s_diag(a_v, CFG$_LENGTH, a_n, &l_t);
-			l_t.len = 0;
+			$TEXTRESET(&l_t);
 			}
 
 		if ( a_e->type == CFG$K_TYPE_KWD )
@@ -684,9 +962,13 @@ unsigned	l_sts;
 	*/
 	if ( a_e->check && (a_v->nerrors == l_errs) && !a_v->nsoft )
 		{
-		CFG$TEXT	l_m = { .len = 0 };
+		/* The buffer is in CFG$VAL, not on the stack of this (recursive) routine: the check comes
+		** after the inside of the node, nothing else uses it meanwhile */
+		char	*l_m = a_v->chk;
+		size_t	l_more = 0;
 
-		l_sts = a_e->check(a_n, a_v->arg, l_m.buf + 2, sizeof(l_m.buf) - 2, &l_mlen);
+		l_mlen = 0;
+		l_sts = a_e->check(a_n, a_v->arg, l_m + 2, CFG$K_CHECKSZ, &l_mlen);
 
 		/* A FATAL status of the check routine refuses the file even for a CFG$M_FALLBACK entry */
 		if ( $SEV(l_sts) == STS$K_FATAL )
@@ -694,10 +976,16 @@ unsigned	l_sts;
 
 		if ( !(1 & l_sts) )
 			{
-			l_m.buf[0] = ':';
-			l_m.buf[1] = ' ';
-			l_m.len = 2 + ((l_mlen < sizeof(l_m.buf) - 2) ? l_mlen : (uint32_t) sizeof(l_m.buf) - 2);
-			s_diag(a_v, CFG$_CHECK, a_n, &l_m);
+			/* A text longer than the buffer: the routine told its whole length - counted */
+			if ( l_mlen > CFG$K_CHECKSZ )
+				{
+				l_more = l_mlen - CFG$K_CHECKSZ;
+				l_mlen = CFG$K_CHECKSZ;
+				}
+
+			l_m[0] = ':';
+			l_m[1] = ' ';
+			s_diagx(a_v, CFG$_CHECK, a_n, l_m, 2 + l_mlen, l_more, NULL, 0, 0, 0, 0);
 			}
 		}
 
@@ -717,7 +1005,7 @@ static void	s_group	(
 {
 const	CFG$SCHEMA	*l_s;
 CFG$NODE		*l_c;
-uint32_t		l_old;
+CFG$PMARK		l_old;
 
 	for ( l_c = a_n->child; l_c; l_c = l_c->next )
 		{
@@ -758,7 +1046,8 @@ static void	s_seq	(
 			)
 {
 const	char	*l_key = (a_e->type == CFG$K_TYPE_LIST) ? cfg$$schema_key(a_e->sub) : NULL;
-uint32_t	l_klen = l_key ? (uint32_t) strlen(l_key) : 0, l_i = 0, l_old;
+uint32_t	l_klen = l_key ? (uint32_t) strlen(l_key) : 0, l_i = 0;
+CFG$PMARK	l_old;
 CFG$NODE	*l_c, *l_k, *l_d, *l_j;
 CFG$TEXT	l_t = { .len = 0 };
 
@@ -775,26 +1064,38 @@ CFG$TEXT	l_t = { .len = 0 };
 
 	for ( l_c = a_n->child; l_c; l_c = l_c->next )
 		{
-		CFG$TEXT	l_step = { .len = 0 };
-
 		if ( !$ISLIVE(l_c) )
 			continue;
 
-		/* The step: [key=value] when the element has its key, else [n] */
-		s_adds(&l_step, "[");
+		/* The step: [key=value] when the element has its key, else [n] - into the path, whole */
+		l_old = s_push(a_v, "[", 1);
 
 		if ( l_key && (l_c->type == CFG$K_TYPE_GROUP) && (l_k = cfg$$find(l_c, l_key, l_klen))
 			&& (l_k->type >= CFG$K_TYPE_INT) && (l_k->type <= CFG$K_TYPE_STRING) )
 			{
-			s_add(&l_step, l_key, l_klen);
-			s_adds(&l_step, "=");
-			s_addvalue(&l_step, l_k, 0);
+			char		*l_kt;
+			uint32_t	l_ktl;
+
+			s_pathadd(a_v, l_key, l_klen);
+			s_pathadd(a_v, "=", 1);
+
+			if ( 1 & cfg$$text_flat(l_k, 0, &l_kt, &l_ktl) )
+				{
+				s_pathadd(a_v, l_kt, l_ktl);
+				free(l_kt);
+				}
+			else	s_pathkey(a_v, l_k);		/* no memory: the key without the heap	*/
 			}
-		else	s_addnum(&l_step, l_i);
+		else	{
+			char		l_num[16];
+			fao_desc_t	l_dsc = $FAO_DESC(l_num);
+			unsigned short	l_nl = 0;
 
-		s_adds(&l_step, "]");
+			$FAO("!UL", &l_nl, &l_dsc, l_i);
+			s_pathadd(a_v, l_num, l_nl);
+			}
 
-		l_old = s_push(a_v, l_step.buf, l_step.len);
+		s_pathadd(a_v, "]", 1);
 
 		/* The key first: an element with a key seen before is not offered to the check routine */
 		a_v->base = a_v->nerrors;
@@ -855,6 +1156,7 @@ CFG$TEXT	l_t = { .len = 0 };
 **			  for them, the program takes its default);
 **	CFG$_INVALID	- it does not: the diagnostics are in the tree, for CFG$PUTERRS;
 **	CFG$_BADSCHEMA	- the schema itself is wrong (a programmer's error);
+**	CFG$_NOMEM	- no memory (for the path of a diagnostic too: its lost octets are counted in it);
 **	CFG$_BROKEN, CFG$_BADARG
 */
 unsigned	cfg$validate	(
@@ -894,7 +1196,7 @@ unsigned	l_sts;
 	l_v->tree = a_tree;
 	l_v->arg = a_arg;
 
-	a_tree->nerr = 0;
+	cfg$$errclear(a_tree, 0);
 	a_tree->ndropped = 0;
 	a_tree->ndroperrs = 0;
 
@@ -904,7 +1206,8 @@ unsigned	l_sts;
 	if ( a_nerr )
 		*a_nerr = l_v->ndiag;
 
-	l_sts = l_v->nerrors ? CFG$_INVALID : STS$K_SUCCESS;
+	l_sts = l_v->nomem ? CFG$_NOMEM : l_v->nerrors ? CFG$_INVALID : STS$K_SUCCESS;
+	free(l_v->path);
 	free(l_v);
 
 	return	l_sts;

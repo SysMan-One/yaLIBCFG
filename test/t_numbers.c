@@ -133,7 +133,7 @@ int	main (void)
 		CFG$TREE	*t;
 
 		cfg$parse_buf(txt, (uint32_t) strlen(txt), "<b>", 0, &t);
-		CHECK((t->nerr == 1) && (t->err[0].len == 6) && !memcmp(t->err[0].text, "0x%X1F", 6), "the whole bad number: [%.*s]", (int) t->err[0].len, t->err[0].text);
+		CHECK((t->nerr == 1) && (t->err[0].len == 6) && !memcmp($CFG_ERRTEXT(&t->err[0]), "0x%X1F", 6), "the whole bad number: [%.*s]", (int) t->err[0].len, $CFG_ERRTEXT(&t->err[0]));
 		cfg$free(t);
 	}
 
@@ -191,6 +191,118 @@ int	main (void)
 		CHECK((cfg$write_buf(t, 0, &out, &len) & 1) && !strcmp(out, "b = \"x!y\";\n!c = 3;\n"), "the comments of a go with it: [%s]", out);
 		free(out);
 		cfg$free(t);
+	}
+
+	/* Wide integers (the fifth critic): 79..255 digits with leading zeros in every form are written back
+	** byte for byte, through the writer, the canonical text, a node text, a validation and a key of a path;
+	** 256 digits are BADNUM "- an integer of 256 digits, at most 255" (no stack overflow: ASan) */
+	{
+		static const struct { const char *pfx; const char *sfx; } fm[] = {
+			{ "%B", "" }, { "%O", "" }, { "%X", "" }, { "%D", "" }, { "0b", "" }, { "0o", "" }, { "0x", "" }, { "0", "" },
+			{ "%B", "L" }, { "0b", "L" }, { "0x", "L" }, { "%X", "L" }, { "%O", "L" }, { "0o", "L" } };
+		static const int	wd[] = { 79, 80, 90, 255, 256 };
+		static const CFG$SCHEMA	rs[] = { { .name = "a", .type = CFG$K_TYPE_INT64, .flags = CFG$M_RANGE, .min = 5, .max = 6 }, { .name = NULL } };
+		static const CFG$SCHEMA	ks[] = { { .name = "id", .type = CFG$K_TYPE_INT64, .flags = CFG$M_KEY },
+						 { .name = "m", .type = CFG$K_TYPE_INT, .flags = CFG$M_RANGE, .min = 0, .max = 1 }, { .name = NULL } };
+		static const CFG$SCHEMA	ke = { .type = CFG$K_TYPE_GROUP, .sub = ks };
+		static const CFG$SCHEMA	kr[] = { { .name = "l", .type = CFG$K_TYPE_LIST, .sub = &ke }, { .name = NULL } };
+
+		for ( size_t f = 0; f < sizeof(fm) / sizeof(fm[0]); f++ )
+			for ( size_t w = 0; w < sizeof(wd) / sizeof(wd[0]); w++ )
+				{
+				char		num[300], txt[400], key[400], *out = NULL;
+				int		o = 0, width = wd[w];
+				uint32_t	len;
+				unsigned	sts;
+				CFG$TREE	*t = NULL;
+				CFG$NODE	*r, *n;
+
+				o = snprintf(num, sizeof(num), "%s", fm[f].pfx);
+				for ( int i = 0; i < width - 1; i++ )
+					num[o++] = '0';
+				num[o++] = '1';
+				o += snprintf(num + o, sizeof(num) - (size_t) o, "%s", fm[f].sfx);
+				snprintf(txt, sizeof(txt), "a = %s;\n", num);
+
+				sts = cfg$parse_buf(txt, (uint32_t) strlen(txt), "<w>", 0, &t);
+
+				/* The leading 0 of an octal with a leading 0 is its prefix, as 0x is: WIDTH digits after it */
+				if ( width > 255 )
+					{
+					char	want[64];
+
+					snprintf(want, sizeof(want), " - an integer of %d digits, at most 255", width);
+					CHECK((sts == CFG$_BADNUM) && (t->nerr == 1) && strstr($CFG_ERRTEXT(&t->err[0]), want)
+						&& (t->err[0].line == 1) && (t->err[0].col == 5), "%s%d%s: BADNUM %08X [%s]", fm[f].pfx, width, fm[f].sfx, sts,
+						t->nerr ? $CFG_ERRTEXT(&t->err[0]) : "");
+					cfg$free(t);
+					continue;
+					}
+
+				CHECK(sts == CFG$_NORMAL, "%s%d%s: parse %08X", fm[f].pfx, width, fm[f].sfx, sts);
+
+				if ( !(sts & 1) )
+					{
+					cfg$free(t);
+					continue;
+					}
+
+				cfg$root(t, &r);
+				CHECK((cfg$write_buf(t, 0, &out, &len) & 1) && (len == strlen(txt)) && !memcmp(out, txt, len), "%s%d%s: written back",
+					fm[f].pfx, width, fm[f].sfx);
+				free(out);
+
+				/* Set to another value: the width stays (the padding up to 255) */
+				CHECK(cfg$set_int64(r, "a", 3) & 1, "set");
+				{
+				CFG$TREE	*t2 = NULL;
+				CFG$NODE	*r2;
+				int64_t		v = 0;
+
+				CHECK((cfg$write_buf(t, 0, &out, &len) & 1) && (len == strlen(txt)) && (cfg$parse_buf(out, len, "<2>", 0, &t2) == CFG$_NORMAL)
+					&& (cfg$root(t2, &r2) & 1) && (cfg$get_int64(r2, "a", &v) & 1) && (v == 3),
+					"%s%d%s: set keeps the width, reads back 3 [%.*s]", fm[f].pfx, width, fm[f].sfx, (int) len, out);
+				free(out);
+				cfg$free(t2);
+				}
+
+				CHECK((cfg$write_canonical(t, &out, &len) & 1) && strstr(out, fm[f].pfx), "canonical");
+				free(out);
+				CHECK((cfg$lookup(r, "a", &n) & 1) && (cfg$node_text(n, CFG$M_TEXT_FLAT, &out, &len) & 1) && (len == strlen(num)),
+					"%s%d%s: node text %u", fm[f].pfx, width, fm[f].sfx, len);
+				free(out);
+				CHECK(cfg$validate(t, rs, NULL, NULL) == CFG$_INVALID, "validate");
+				cfg$free(t);
+
+				/* A key of a list: the path has the number as written */
+				snprintf(key, sizeof(key), "l = ( { id = %s; m = 9; } );\n", num);
+				t = NULL;
+				CHECK(cfg$parse_buf(key, (uint32_t) strlen(key), "<k>", 0, &t) == CFG$_NORMAL, "key parse");
+				CHECK((cfg$validate(t, kr, NULL, NULL) == CFG$_INVALID) && t->nerr && strstr($CFG_ERRTEXT(&t->err[0]), num), "%s%d%s: key path [%.60s]",
+					fm[f].pfx, width, fm[f].sfx, t->nerr ? $CFG_ERRTEXT(&t->err[0]) : "");
+				cfg$free(t);
+				}
+
+		/* A schema with a float bound that is not finite is the programmer's error */
+		{
+			CFG$SCHEMA	fs[] = { { .name = "f", .type = CFG$K_TYPE_FLOAT, .flags = CFG$M_RANGE, .fmin = 0.0, .fmax = 1.0 }, { .name = NULL } };
+			const double	bad[] = { 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0 };
+			CFG$TREE	*t = NULL;
+
+			cfg$parse_buf("f = 2.0;\n", 9, "<f>", 0, &t);
+
+			for ( int i = 0; i < 3; i++ )
+				for ( int b = 0; b < 2; b++ )
+					{
+					fs[0].fmin = b ? 0.0 : bad[i];
+					fs[0].fmax = b ? bad[i] : 1.0;
+					CHECK(cfg$validate(t, fs, NULL, NULL) == CFG$_BADSCHEMA, "a bound %g (%s): BADSCHEMA", bad[i], b ? "max" : "min");
+					}
+
+			fs[0].fmin = 0.0; fs[0].fmax = 1.0;
+			CHECK(cfg$validate(t, fs, NULL, NULL) == CFG$_INVALID, "finite bounds: INVALID");
+			cfg$free(t);
+		}
 	}
 
 	return t_report("t_numbers");

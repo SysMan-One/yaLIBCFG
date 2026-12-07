@@ -3,7 +3,7 @@
 #
 set(YALIBCFG_K_CORPUS ${CMAKE_CURRENT_SOURCE_DIR}/corpus)
 
-foreach(YALIBCFG_K_T t_roundtrip t_edit t_errors t_diff t_schema t_skip t_numbers)
+foreach(YALIBCFG_K_T t_roundtrip t_edit t_errors t_diff t_schema t_skip t_numbers t_rewrite t_diag)
 	add_executable(${YALIBCFG_K_T} ${YALIBCFG_K_T}.c)
 	target_link_libraries(${YALIBCFG_K_T} PRIVATE yalibcfg)
 	target_compile_options(${YALIBCFG_K_T} PRIVATE -Wall -Wno-unused-parameter)
@@ -33,6 +33,18 @@ target_include_directories(t_skip PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME skip COMMAND t_skip)
 target_include_directories(t_numbers PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME numbers COMMAND t_numbers)
+add_test(NAME diag COMMAND t_diag ${CMAKE_CURRENT_BINARY_DIR}/diag-work)
+
+#
+#	No memory: malloc, calloc, strdup and realloc of the library fail when the test says (the library is static,
+#	--wrap reaches its calls)
+#
+add_executable(t_nomem t_nomem.c)
+target_link_libraries(t_nomem PRIVATE yalibcfg)
+target_compile_options(t_nomem PRIVATE -Wall -Wno-unused-parameter)
+target_link_options(t_nomem PRIVATE -Wl,--wrap=malloc -Wl,--wrap=realloc -Wl,--wrap=calloc -Wl,--wrap=strdup)
+add_test(NAME nomem COMMAND t_nomem)
+add_test(NAME rewrite COMMAND t_rewrite ${CMAKE_CURRENT_BINARY_DIR}/rewrite-work)
 
 #
 #	The same files through libconfig, when it is there

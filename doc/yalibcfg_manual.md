@@ -2,11 +2,12 @@
 
 ## Programmer's Manual
 
-    Order Number:       YALIBCFG-PM-0105
-    Software Version:   yaLIBCFG X.01-05
+    Order Number:       YALIBCFG-PM-0106
+    Software Version:   yaLIBCFG X.01-06
     Operating System:   Linux
-    Revision/Update:    This is a new manual.
-    Date:               24-NOV-2026
+    Revision/Update:    The diagnostics to the program (CFG$DIAG_*), long diagnostics, CFG$WRITE;
+                        an integer over 255 digits is refused (BADNUM).
+    Date:               07-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -238,6 +239,7 @@ yaLIBCFG does not follow it:
 | `9223372036854775808L` (past 64 bits) | 9223372036854775807 | BADNUM |
 | `1e400` | infinity | BADNUM |
 | `.e5` | 0.0 | BADNUM |
+| an integer of more than 255 digits, leading zeros counted (`%B000...01`) | read | BADNUM (since X.01-06) |
 
 The other way round there is no promise: `0b`, `0o`, the `%` radix and the `!` comment
 are yaLIBCFG's own - libconfig refuses them.
@@ -391,6 +393,38 @@ through `$PUTMSG_FAO` of StarLet:
 
 Call CFG$INIMSG once, at the start of the program, so that the message texts are there.
 
+**The diagnostics in the program.** A program that wants the diagnostics as data - to send them
+to a client, to show the first error in a reply, to put them in its own log in its own words -
+does not have to catch the output of CFG$PUTERRS. CFG$DIAG_COUNT tells how many the tree keeps,
+CFG$DIAG_GET gives one of them in parts (the condition value, the text, the path and the value of
+a validation, the file, the line and the column), CFG$DIAG_MESSAGE gives its text as CFG$PUTERRS
+would put it out:
+
+```c
+CFG$DIAG	d;
+char		msg[CFG$K_MAXDIAGMSG];
+
+for ( uint32_t i = 0; 1 & cfg$diag_get(tree, i, &d); i++ )
+	{
+	cfg$diag_message(tree, i, CFG$M_DIAG_NOPOS, msg, sizeof(msg), NULL);
+	... d.sts, d.path, d.file, d.line, d.col; msg - "out of range: ports.[id=9].mtu = 99999, allowed 64..9216"
+	}
+```
+
+**Long texts.** The detail of a diagnostic (the path and what is wrong) is kept up to
+CFG$K_MAXDIAGTXT (1024) octets. A longer one is never cut silently: it is cut where a character
+begins and ends in "... (N more octets)", N telling how much is not shown; a warning of a
+CFG$M_FALLBACK setting keeps its "- the default is taken" after the mark. A path over 512 octets
+(a long key of a list) is shortened in the middle, "... (N more octets) ...": its end - the
+setting - and what is wrong with it stay. A value whose text is 66 octets or longer (a string
+with its quotes) is shortened: its first 45 octets (a string: 44 and its closing quote) and
+"... (N more octets)", so that what follows it (the range, the length, the words allowed) is
+seen; a shorter one is shown whole - the mark would not make it shorter. Every mark tells exactly how many octets it stands for, and a cut that takes a mark with it
+counts what that mark stood for: the N of all the marks of a diagnostic make CFG$DIAG.MORE. When
+memory runs out in a validation (CFG$_NOMEM), the part of a path that could not be kept is
+marked where it is lost - at the end of the path - and a value that could not be made is shown
+as "(value not shown: no memory)"; its length is not known, so MORE does not count it.
+
 **Skipping bad settings.** By default a parse stops at the first error, and the tree is good
 only for CFG$PUTERRS. A program that would rather go on - take what is right in a file and tell
 the user about the rest - asks for CFG$M_SKIPERRS:
@@ -519,6 +553,12 @@ checks of the node and of what is inside it passed, and says what is wrong in it
 ```c
 typedef unsigned (*cfg_check_t) (CFG$NODE *a_node, void *a_arg, char *a_msg, uint32_t a_msgsz, uint32_t *a_msglen);
 ```
+
+The routine gets a buffer of CFG$K_CHECKSZ (2048) octets. It returns a condition value; when the
+low bit is clear, the text it put in A_MSG (its length in *A_MSGLEN) becomes the message CHECK. A
+routine whose text did not fit may put its whole length in *A_MSGLEN, more than A_MSGSZ: the
+message then tells how many octets are not shown. The message keeps the path and the text up to
+CFG$K_MAXDIAGTXT octets; past that it ends in "... (N more octets)".
 
 A setting that has a **default in the program** can be marked CFG$M_FALLBACK: then a bad value
 in the file does not refuse the file. The problem is told as before, with its position, but as a
@@ -696,6 +736,23 @@ if ( !(sts & 1) )
 
 ```
 %CFG-E-DUPNAME, duplicate setting mtu, router.cfg line 15 column 50
+```
+
+The same diagnostics can be taken by the program itself, without the log - for example the
+first error of a validation, for the reply to a client, without the position (the file may be a
+copy in memory):
+
+```c
+CFG$DIAG	d;
+char		first[256] = "";
+
+for ( uint32_t i = 0; 1 & cfg$diag_get(tree, i, &d); i++ )
+	if ( $SEV(d.sts) == STS$K_ERROR || $SEV(d.sts) == STS$K_FATAL )
+		{
+		/* CFG$_TRUNCATED (a success) when it is longer: cut, "... (N more octets)" at the end */
+		cfg$diag_message(tree, i, CFG$M_DIAG_NOPOS, first, sizeof(first), NULL);
+		break;
+		}
 ```
 
 A failed CFG$SET_*, CFG$ADD or CFG$DELETE leaves the tree as it was and records nothing in it -
@@ -1030,7 +1087,10 @@ unsigned cfg$puterrs (CFG$TREE *a_tree);
 **Description**
 
 Puts out every diagnostic recorded in the tree, in the order met, through `$PUTMSG_FAO`. At
-most CFG$K_MAXERRS are kept. NULL is accepted and does nothing.
+most CFG$K_MAXERRS are kept. NULL is accepted and does nothing. A line of the log has room for
+some 2000 octets: a file name that would push the position at its end out of it is shortened in
+the middle, "... (N more octets) ..." (CFG$DIAG_GET gives it whole in FILE; CFG$DIAG_MESSAGE
+keeps up to 4096 octets of it, a longer one shortened in the middle the same way).
 
 **Condition Values Returned** - STS$K_SUCCESS.
 
@@ -1069,6 +1129,121 @@ CFG$M_FALLBACK settings may leave both: only the errors refuse the file, so a pr
 the user "n problems" counts the errors. Either output may be NULL.
 
 **Condition Values Returned** - STS$K_SUCCESS, CFG$_BADARG.
+
+---
+
+## CFG$DIAG_COUNT - Count the Diagnostics Kept in a Tree
+
+**Format**
+
+```c
+unsigned cfg$diag_count (CFG$TREE *a_tree, uint32_t *a_count, uint32_t *a_dropped);
+```
+
+**Description**
+
+Tells how many diagnostics the tree keeps - CFG$DIAG_GET gives them by number, from 0 - and how
+many more were met past CFG$K_MAXERRS and not kept (CFG$PUTERRS ends with MOREERRS for them;
+CFG$DIAGCOUNT tells their severities). Either output may be NULL.
+
+**Condition Values Returned** - STS$K_SUCCESS, CFG$_BADARG.
+
+---
+
+## CFG$DIAG_GET - Get One Diagnostic of a Tree
+
+**Format**
+
+```c
+unsigned cfg$diag_get (CFG$TREE *a_tree, uint32_t a_idx, CFG$DIAG *a_diag);
+```
+
+**Arguments**
+
+| Argument | Type | Access | Mechanism | Description |
+|---|---|---|---|---|
+| a_tree | CFG$TREE * | read | by reference | The tree. |
+| a_idx | uint32_t | read | by value | The number of the diagnostic, from 0, in the order CFG$PUTERRS puts them out. |
+| a_diag | CFG$DIAG * | write | by reference | The diagnostic in parts, see below. |
+
+**Description**
+
+Fills CFG$DIAG with the parts of one diagnostic:
+
+| Field | What |
+|---|---|
+| sts | The condition value, CFG$_*. Its severity is that of the message: a bad value of a CFG$M_FALLBACK setting is a WARNING. |
+| text, textlen | The detail, as the message shows it: for a validation the path, then what is wrong; for OPENIN, READERR, WRITERR the name of the file. |
+| more | Octets of the detail not shown, the N of all its marks together: the end over CFG$K_MAXDIAGTXT ("... (N more octets)" ends TEXT), the middle of a path over 512 octets ("... (N more octets) ..."), a value shortened ("... (N more octets)"), the end of a path lost to a lack of memory. 0 - the detail is whole. |
+| path, pathlen | A validation: the path of the setting - the beginning of TEXT (pathlen 0 - the root group); a path over 512 octets is shortened in the middle, marked. When memory ran out for the path, the part lost is marked at its end and PATHLEN takes that mark in. When the record could keep only 160 octets (no memory for the detail), the path may be cut at its end: PATH is what is left of it, the mark of that cut follows it in TEXT (outside PATHLEN), its N in MORE. NULL for a diagnostic of a parse. |
+| value, valuelen | The value as TEXT shows it (a long one shortened, "... (N more octets)"), inside TEXT; NULL when TEXT does not show it whole. |
+| node | A validation: the node the diagnostic is about (for a missing setting - its group); NULL otherwise. The full value: CFG$NODE_TEXT. It is the node as CFG$VALIDATE saw it: after CFG$DELETE of it (or of a group above it) the pointer stays readable until CFG$FREE, but the node is no longer in the tree - do not use it for lookups or changes; validate again. |
+| file | The source file, zero-terminated; NULL when there is no position. |
+| line, col | The position, from 1; 0 when there is none (OPENIN, READERR, WRITERR). |
+| err | The errno of OPENIN, READERR, WRITERR; 0 otherwise. |
+
+The strings are not zero-terminated (FILE is); they point into the tree and are good until the
+next call that records diagnostics in it (CFG$VALIDATE, CFG$WRITE, CFG$WRITE_FILE) or CFG$FREE.
+A walk ends at CFG$_NOMORE:
+
+```c
+for ( uint32_t i = 0; 1 & cfg$diag_get(tree, i, &d); i++ )
+	...
+```
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| STS$K_SUCCESS | Done. |
+| CFG$_NOMORE | No diagnostic A_IDX (a warning - the end of a walk). |
+| CFG$_BADARG | A_TREE or A_DIAG is NULL. |
+
+---
+
+## CFG$DIAG_MESSAGE - Get the Text of a Diagnostic
+
+**Format**
+
+```c
+unsigned cfg$diag_message (CFG$TREE *a_tree, uint32_t a_idx, uint32_t a_opts, char *a_buf, uint32_t a_bufsz, uint32_t *a_len);
+```
+
+**Arguments**
+
+| Argument | Type | Access | Mechanism | Description |
+|---|---|---|---|---|
+| a_tree | CFG$TREE * | read | by reference | The tree. |
+| a_idx | uint32_t | read | by value | The number of the diagnostic, from 0. |
+| a_opts | uint32_t | read | by value | CFG$M_DIAG_PREFIX - "%CFG-E-RANGE, " in front; CFG$M_DIAG_NOPOS - without ", file line n column m". |
+| a_buf, a_bufsz | char *, uint32_t | write | by reference | The buffer and its size, CFG$K_MINDIAGBUF octets at least. CFG$K_MAXDIAGMSG octets are always enough: a file name over 4096 octets is shortened in the middle, "... (N more octets) ...". |
+| a_len | uint32_t * | write | by reference | The length of the text, without the zero; may be NULL. |
+
+**Description**
+
+Formats the diagnostic from the same message text by the same `$FAO` as CFG$PUTERRS: with
+CFG$M_DIAG_PREFIX the text is the line of CFG$PUTERRS without the time and the thread the log
+puts in front of it:
+
+```
+%CFG-E-RANGE, out of range: ports.[id=9].mtu = 99999, allowed 64..9216, router.cfg line 12 column 9
+```
+
+The text is always zero-terminated. A text longer than the buffer is cut where a character
+begins and ends in "... (N more octets)", the mark taking only its own length; the routine then
+returns CFG$_TRUNCATED, which is a success - the text is there. The buffer must have at least
+CFG$K_MINDIAGBUF (32) octets - room for the mark and some text; a smaller one is CFG$_BADARG,
+whatever the length of the text.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| STS$K_SUCCESS | Done. |
+| CFG$_TRUNCATED | Done; the text was cut to the buffer, the cut is marked (the low bit is set). |
+| CFG$_NOMORE | No diagnostic A_IDX. |
+| CFG$_NOMEM | No memory. |
+| CFG$_BADARG | A_TREE or A_BUF is NULL; A_BUFSZ is under CFG$K_MINDIAGBUF (A_BUF then holds "" if A_BUFSZ is not 0); the condition value of the diagnostic is not in the catalogue of CFG (not recorded by the library). |
 
 ---
 
@@ -1366,11 +1541,14 @@ unsigned cfg$write (CFG$TREE *a_tree);
 
 **Description**
 
-For every source of the tree, builds its text; if the text differs from what was read, writes
+For every source of the tree, builds its text; if the text differs from what the file holds -
+what was read, or what CFG$WRITE wrote into it last - writes
 it into the file in its place - a temporary file `<name>.yalibcfg-XXXXXX` in the same
 directory, synced, renamed over the old file. The mode and the owner of the old file are kept
 (the owner as far as the process may change it); a symbolic link is followed - the link stays,
-the file it points to is replaced. A file that did not change is not touched.
+the file it points to is replaced. A file that did not change is not touched. A change written
+and then undone in the same tree - a node added and deleted, a value set back - is written
+again at the next CFG$WRITE (before X.01-06 it was not).
 
 **Condition Values Returned**
 
@@ -1395,8 +1573,14 @@ unsigned cfg$write_file (CFG$TREE *a_tree, const char *a_path);
 
 Writes the text of the main source into `a_path`, the same safe way as CFG$WRITE. The
 `@include` directives are written as they are; the included files are not copied. When an
-included file has changed, the call is refused with CFG$_INCMODIFIED: that change would go
+included file has changed - its text differs from what its file holds: what was read, or what
+CFG$WRITE wrote into it last - the call is refused with CFG$_INCMODIFIED: that change would go
 nowhere - write it in place with CFG$WRITE.
+
+The file written may be a file of the tree itself - the main file under its own name, under
+another name for the same file, or through a symbolic link (the real paths are compared). The
+library then remembers the text written there as it does for CFG$WRITE: the next CFG$WRITE
+compares the tree with that text, so a change undone after it is written again.
 
 ---
 
@@ -1506,7 +1690,8 @@ entry is checked once.
 | CFG$_INVALID | It does not: the diagnostics are in the tree. |
 | CFG$_BADSCHEMA | The schema is wrong. |
 | CFG$_BROKEN | The tree comes from a failed parse. |
-| CFG$_BADARG, CFG$_NOMEM | As the names say. |
+| CFG$_NOMEM | No memory. It may come at the end of a validation that went through: the diagnostics are recorded as far as they could be (a path cut short or a value not made is marked, "(value not shown: no memory)"), and NOMEM stands in place of INVALID or SUCCESS - CFG$DIAGCOUNT tells whether there are errors among them. |
+| CFG$_BADARG | As the name says. |
 
 ---
 
@@ -1813,8 +1998,10 @@ or `\x` without two hexadecimal digits. *User Action:* Write `\\` for a backslas
 
 **BADNUM, bad number** *text*
 *Explanation:* A number is malformed (`0x` without digits, `12abc`, a binary digit 2) or
-out of range (beyond 64 bits; a float beyond the double range). *User Action:* Correct the
-number; add `L` for a 64-bit integer.
+out of range (beyond 64 bits; a float beyond the double range), or an integer written with
+more than 255 digits, leading zeros counted - "... - an integer of N digits, at most 255" (since
+X.01-06; before it such a number could overrun a buffer of the writer). *User Action:* Correct
+the number; add `L` for a 64-bit integer; write fewer leading zeros.
 
 **BADPATH, malformed path**
 *Explanation:* A path given to a routine is malformed. *User Action:* See section 3.3.
@@ -1849,6 +2036,10 @@ groups need the same settings, give them a list or copy the settings.
 **MIXARRAY, array element** *value* **is not of the type of the first**
 *Explanation:* An array holds scalars of different types. *User Action:* Make them one type,
 or use a list `( )`.
+
+**NOMORE, no more diagnostics in the tree**
+*Explanation:* A warning of CFG$DIAG_GET and CFG$DIAG_MESSAGE: there is no diagnostic of that
+number - the end of a walk. *User Action:* None.
 
 **NOMEM, memory allocation failure**
 *Explanation:* The process ran out of memory. *User Action:* Check the limits of the process.
@@ -1903,7 +2094,8 @@ of the words given.
 Correct the table.
 
 **CHECK,** *path: text*
-*Explanation:* A check routine of the program refused the value; the text is the program's.
+*Explanation:* A check routine of the program refused the value; the text is the program's. A
+text longer than CFG$K_MAXDIAGTXT with the path ends in "... (N more octets)".
 *User Action:* As the text says.
 
 **COUNT, wrong number of elements:** *path has n, allowed min..max*
@@ -1933,6 +2125,11 @@ themselves are in the tree.
 **MOREERRS,** *n* **more diagnostics not kept**
 *Explanation:* There were more problems than CFG$K_MAXERRS. *User Action:* Correct the ones
 shown and validate again.
+
+**TRUNCATED, the text is cut to the size of the buffer, the cut is marked**
+*Explanation:* A success of CFG$DIAG_MESSAGE: the text was longer than the buffer of the
+program; it ends in "... (N more octets)". *User Action:* None, or give a buffer of
+CFG$K_MAXDIAGMSG octets.
 
 **RANGE, out of range:** *path = value, allowed min..max*
 *User Action:* Give a value within the range.
@@ -2004,6 +2201,11 @@ without /OUTPUT).
 | CFG$K_MAXINCDEPTH | 10 | Nesting of `@include`. |
 | CFG$K_MAXDEPTH | 256 | Nesting of values. |
 | CFG$K_MAXERRS | 32 | Diagnostics kept in a tree. |
+| - | 255 | Digits of an integer, leading zeros counted (more - BADNUM, since X.01-06). |
+| CFG$K_MAXDIAGTXT | 1024 | The detail of a diagnostic kept (the path and the text); a longer one ends in "... (N more octets)". |
+| CFG$K_CHECKSZ | 2048 | The buffer of a check routine of a schema. |
+| CFG$K_MAXDIAGMSG | 6144 | A buffer of CFG$DIAG_MESSAGE that is always enough (a file name over 4096 octets is shortened in the middle). |
+| CFG$K_MINDIAGBUF | 32 | The smallest buffer of CFG$DIAG_MESSAGE. |
 
 ---
 

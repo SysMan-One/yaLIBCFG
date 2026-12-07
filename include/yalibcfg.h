@@ -43,6 +43,11 @@
 **	X.01-04		23-NOV-2026	RRL
 **		CFG$DIAGCOUNT.
 **
+**	X.01-06		07-DEC-2026	RRL
+**		CFG$DIAG, CFG$DIAG_COUNT, CFG$DIAG_GET, CFG$DIAG_MESSAGE: the diagnostics of a parse or a
+**		validation to the program, not only to the log.  CFG_CHECK_T: the buffer is
+**		CFG$K_CHECKSZ, a text longer than the buffer may tell its whole length in *A_MSGLEN.
+**
 **--
 */
 
@@ -77,6 +82,43 @@ unsigned	cfg$parse_buf	(const char *a_buf, uint32_t a_len, const char *a_name, u
 unsigned	cfg$puterrs	(CFG$TREE *a_tree);
 unsigned	cfg$errcount	(CFG$TREE *a_tree, uint32_t *a_count, uint32_t *a_skipped);
 unsigned	cfg$diagcount	(CFG$TREE *a_tree, uint32_t *a_errors, uint32_t *a_warnings);
+
+/*
+**  A diagnostic kept in the tree, as CFG$DIAG_GET gives it.  The pointers are into the tree: valid
+**  until the next call that records diagnostics in it (CFG$VALIDATE, CFG$WRITE, CFG$WRITE_FILE) or
+**  CFG$FREE.  Strings are not zero-terminated but FILE.
+*/
+typedef	struct cfg_diag_t {
+	unsigned	sts;				/* CFG$_*; $SEV - its severity (a bad value of a	*/
+							/* CFG$M_FALLBACK setting - WARNING)		*/
+	const char	*text;				/* the detail, as !AD of the message: for a	*/
+	uint32_t	textlen;			/* validation - the path, then the remark	*/
+	uint32_t	more;				/* octets of the detail not shown - the N of all its	*/
+							/* marks: the end ("... (N more octets)"), the middle	*/
+							/* of a long path ("... (N more octets) ..."), a value	*/
+							/* shortened; 0 - nothing cut.  A value not made for	*/
+							/* no memory ("(value not shown: no memory)", status	*/
+							/* CFG$_NOMEM) is not in it: its length is not known	*/
+	const char	*path;				/* a validation: the path of the setting (the	*/
+	uint32_t	pathlen;			/* beginning of TEXT; "" - the root; over 512 octets	*/
+							/* shortened in the middle; a part lost to no memory	*/
+							/* marked at its end, in PATHLEN; cut at its end by a	*/
+							/* record of 160 octets: the mark after PATHLEN, N in	*/
+							/* MORE); else NULL				*/
+	const char	*value;				/* the value as TEXT shows it (a long one	*/
+	uint32_t	valuelen;			/* shortened, marked); NULL - not shown whole	*/
+	CFG$NODE	*node;				/* a validation: the node; else NULL.  After	*/
+							/* CFG$DELETE of it: readable till CFG$FREE, but	*/
+							/* out of the tree - not for lookups or changes	*/
+	const char	*file;				/* the source file; NULL - no position		*/
+	uint32_t	line,				/* from 1; 0 - no position (OPENIN, READERR,	*/
+			col;				/* WRITERR - TEXT is the file name)		*/
+	int		err;				/* errno of OPENIN, READERR, WRITERR; else 0	*/
+} CFG$DIAG;
+
+unsigned	cfg$diag_count	(CFG$TREE *a_tree, uint32_t *a_count, uint32_t *a_dropped);
+unsigned	cfg$diag_get	(CFG$TREE *a_tree, uint32_t a_idx, CFG$DIAG *a_diag);
+unsigned	cfg$diag_message(CFG$TREE *a_tree, uint32_t a_idx, uint32_t a_opts, char *a_buf, uint32_t a_bufsz, uint32_t *a_len);
 unsigned	cfg$free	(CFG$TREE *a_tree);
 unsigned	cfg$source	(CFG$TREE *a_tree, uint32_t a_srcno, const char **a_path);
 
@@ -119,6 +161,13 @@ typedef	struct cfg_keyword_t {
 	int64_t		value;				/* for the program; not checked			*/
 } CFG$KEYWORD;
 
+/*
+**  A check routine of the program: returns a condition value; when its low bit is clear, the text
+**  in A_MSG (A_MSGSZ = CFG$K_CHECKSZ octets) and its length in *A_MSGLEN become the remark CHECK.
+**  A routine whose text did not fit may put its whole length in *A_MSGLEN (more than A_MSGSZ):
+**  the remark then tells how much was cut.  The remark keeps up to CFG$K_MAXDIAGTXT octets with
+**  the path; a longer one ends in "... (N more octets)".
+*/
 typedef	unsigned (*cfg_check_t) (CFG$NODE *a_node, void *a_arg, char *a_msg, uint32_t a_msgsz, uint32_t *a_msglen);
 
 typedef	struct cfg_schema_t {

@@ -52,6 +52,15 @@
 **	X.01-05		23-NOV-2026	RRL
 **		CFG$M_DUPJUNK, CFG$PARSE.INDUP (CFG_PARSE.C).
 **
+**	X.01-06		07-DEC-2026	RRL
+**		CFG$ERR: the detail up to CFG$K_MAXDIAGTXT (INL or HEAP), MORE - the octets cut, the
+**		path, the value and the node of a validation (CFG$DIAG_GET); CFG$ERRIN, CFG$$RECORD,
+**		CFG$$ERRCLEAR, CFG$$CUTMID, CFG$$ENDCUT, CFG$CUT - every mark of a cut in a detail.
+**		CFG$$ESCAPE_CHAR, CFG$$INT_TEXT, CFG$$FLOAT_TEXT - texts of values without the heap
+**		(CFG$$TEXT_DOUBLE gone); CFG$K_MAXINTDIG, CFG$K_INTTXT of 264 octets - an integer over 255
+**		digits is refused by the lexer.  CFG$SRC: WRITTEN, WLEN, WSHA - what CFG$WRITE put into
+**		the file.
+**
 **--
 */
 
@@ -113,6 +122,9 @@ typedef	struct cfg_src_t {
 	uint32_t	*comm;				/* pairs: begin, end				*/
 	uint32_t	commmax;
 	int		orphan;				/* its @include is in a skipped setting		*/
+	int		written;			/* CFG$WRITE has put the text of the tree into	*/
+	uint32_t	wlen;				/* the file: its length and SHA-1 - the text	*/
+	uint8_t		wsha[20];			/* the file has now, not BUF (49-131)		*/
 } CFG$SRC;
 
 struct cfg_node_t {
@@ -151,6 +163,30 @@ struct cfg_node_t {
 		} v;
 };
 
+/*
+**  A mark of a cut in a text: "... (N more octets)" at the end, "... (N more octets) ..." in the
+**  middle of a path or a file name, "... (N more octets)" in a long value.  Every cut of a text is
+**  one of these, kept in the order of the text: a later cut that swallows a mark counts the octets
+**  the mark stood for, not the octets of the mark (CFG$$ENDCUT).
+*/
+#define	CFG$K_MAXCUTS		4			/* a path, its gap, a value, the end		*/
+#define	CFG$K_MARKSZ		32			/* "... (4294967295 more octets)" and a spare	*/
+
+typedef	struct cfg_cut_t {
+	uint32_t	beg,				/* the mark in the text: its offset, its length	*/
+			len,
+			lost;				/* the octets it stands for (its N)		*/
+} CFG$CUT;
+
+/*
+**  A diagnostic kept in the tree.  The detail (path first for a validation) is kept up to
+**  CFG$K_MAXDIAGTXT octets: a short one in INL, a longer one in HEAP (malloc); a cut - over the
+**  limit, or INL when malloc failed - ends in "... (N more octets)".  MORE is the sum of the N of
+**  all the marks (CUT).  The slots move (S_SLOT), so the text is taken by $CFG_ERRTEXT, never by a
+**  pointer into INL kept apart.
+*/
+#define	CFG$K_ERRINL		160			/* the detail kept in the record itself		*/
+
 typedef	struct cfg_err_t {
 	unsigned	sts;
 	uint16_t	srcno,
@@ -158,9 +194,46 @@ typedef	struct cfg_err_t {
 	uint32_t	line,
 			col;
 	int		err;				/* errno, for OPENIN, READERR, WRITERR		*/
-	uint32_t	len;
-	char		text[160];			/* the detail					*/
+	uint32_t	len,				/* the detail, the mark of a cut included	*/
+			more;				/* octets of the detail cut; 0 - whole		*/
+	char		*heap;				/* the detail when longer than INL; else NULL	*/
+	CFG$NODE	*node;				/* CFG$VALIDATE: the node it is about		*/
+	uint16_t	haspath,			/* CFG$VALIDATE: the detail begins with the path */
+			hasval;				/* ... and shows the value at VBEG		*/
+	uint32_t	pathlen,
+			vbeg,
+			vlen;
+	uint32_t	ncut;				/* the marks in the text, in its order		*/
+	CFG$CUT		cut[CFG$K_MAXCUTS];
+	char		inl[CFG$K_ERRINL + 1];		/* and a zero after the text, as in HEAP	*/
 } CFG$ERR;
+
+#define	$CFG_ERRTEXT(e)		( (e)->heap ? (e)->heap : (e)->inl )
+
+/*
+**  What a module gives CFG$$RECORD
+*/
+typedef	struct cfg_errin_t {
+	unsigned	sts;
+	uint32_t	srcno,
+			line,
+			col;
+	int		haspos,
+			err;
+	const	char	*text;				/* the detail					*/
+	size_t		len,
+			more;				/* octets of it lost before (a buffer of the caller) */
+	uint32_t	ncut;				/* marks in TEXT already, in its order (a path	*/
+	CFG$CUT		cut[CFG$K_MAXCUTS - 1];		/* cut in the middle, a value shortened)	*/
+	const	char	*sfx;				/* a tail that must survive a cut, or NULL	*/
+	uint32_t	sfxlen;
+	int		haspath,
+			hasval;
+	uint32_t	pathlen,			/* in TEXT					*/
+			vbeg,
+			vlen;
+	CFG$NODE	*node;
+} CFG$ERRIN;
 
 struct cfg_tree_t {
 	uint32_t	opts;
@@ -193,6 +266,11 @@ int		cfg$$isname	(const char *a_name, uint32_t a_len);
 */
 unsigned	cfg$$error	(CFG$TREE *a_tree, unsigned a_sts, uint32_t a_srcno, uint32_t a_line, uint32_t a_col, const char *a_text, size_t a_len);
 unsigned	cfg$$syserr	(CFG$TREE *a_tree, unsigned a_sts, const char *a_what, int a_err);
+unsigned	cfg$$record	(CFG$TREE *a_tree, const CFG$ERRIN *a_in);
+void		cfg$$errclear	(CFG$TREE *a_tree, uint32_t a_from);
+uint32_t	cfg$$cutmid	(const char *a_src, uint32_t a_len, uint32_t a_limit, uint32_t a_head, char *a_out, CFG$CUT *a_cut);
+uint32_t	cfg$$endcut	(const char *a_text, uint32_t a_len, const CFG$CUT *a_cut, uint32_t a_ncut, uint64_t a_more, uint32_t a_room,
+			char *a_mark, uint32_t *a_marklen, uint32_t *a_nkept, uint32_t *a_n);
 
 /*
 **  CFG_LEX.C
@@ -249,8 +327,16 @@ int		cfg$$span_at	(CFG$SRC *a_src, uint32_t a_pos, uint32_t *a_beg, uint32_t *a_
 **  CFG_WRITE.C helpers used by the other modules
 */
 unsigned	cfg$$format_string(const char *a_str, uint32_t a_len, char **a_out, uint32_t *a_outlen);
+uint32_t	cfg$$escape_char(unsigned char a_c, char *a_out);
+#define	CFG$K_MAXINTDIG		255			/* the most digits of an integer (NDIG, 8 bits)	*/
+#define	CFG$K_INTTXT		264			/* room for CFG$$INT_TEXT: the digits, a prefix	*/
+							/* of 2, a sign, the L				*/
+#define	CFG$K_FLTTXT		64			/* room for CFG$$FLOAT_TEXT			*/
+uint32_t	cfg$$int_text	(CFG$NODE *a_node, char *a_out);
+uint32_t	cfg$$float_text	(double a_val, char *a_out);
+_Static_assert(CFG$K_INTTXT >= CFG$K_FLTTXT, "a buffer of CFG$K_INTTXT takes either text");
+_Static_assert(CFG$K_INTTXT >= CFG$K_MAXINTDIG + 2 + 1 + 1, "CFG$$INT_TEXT: 255 digits, a prefix, a sign and the L");
 unsigned	cfg$$text_flat	(CFG$NODE *a_node, int a_name, char **a_buf, uint32_t *a_len);
-unsigned	cfg$$text_double(double a_val, char *a_buf, uint32_t a_bufsz, uint32_t *a_len);
 
 /*
 **  CFG_SCHEMA.C helpers used by CFG_DIFF.C

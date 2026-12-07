@@ -10,6 +10,9 @@ What it adds over libconfig:
 - **schema validation** - types, ranges, keywords, required items, keys of lists, with
   OpenVMS-style condition values that name the file, line and column; a setting with a default in
   the program may take it instead of a bad value, with a warning (CFG$M_FALLBACK);
+- **diagnostics as data** - besides putting them out to the log (CFG$PUTERRS), the program can
+  take each diagnostic in parts - condition value, text, path, value, file, line, column
+  (CFG$DIAG_COUNT, CFG$DIAG_GET, CFG$DIAG_MESSAGE); a long one is never cut silently;
 - **diff of two trees** - add / modify / delete with paths, lists of groups matched by key, a
   listing in the manner of the OpenVMS DIFFERENCES utility, a UUID fingerprint of a configuration.
 
