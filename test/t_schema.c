@@ -1,6 +1,7 @@
 /*
 **  yaLIBCFG test: validation by a schema.
 */
+#include	<math.h>
 #include <arpa/inet.h>
 #include "t_util.h"
 #include "../src/cfg_int.h"
@@ -103,6 +104,7 @@ static char *	run (const char *txt, const CFG$SCHEMA *s, uint32_t opts, unsigned
 	return buf;
 }
 
+#define	CFG$K_MAXSDEPTH_T	64			/* CFG$K_MAXSDEPTH of CFG_SCHEMA.C		*/
 #define	V(txt, s, opts, wsts, want)	do { unsigned st = 0; char *got = run(txt, s, opts, &st); \
 	CHECK((st == (wsts)) && !strcmp(got, want), "sts %08X want %08X\n--- want\n%s--- got\n%s---", st, (unsigned) (wsts), want, got); free(got); } while (0)
 
@@ -208,8 +210,94 @@ int	main (void)
 		static const CFG$SCHEMA	bad4[] = { { .name = "a", .type = CFG$K_TYPE_INT, .flags = CFG$M_RANGE, .min = 5, .max = 1 }, { .name = NULL } };
 		const CFG$SCHEMA	*bads[] = { bad1, bad2, bad3, bad4 };
 
+		static const char	*why[] = {
+			"SCHEMAENT 0:0 a: a keyword without the table of its words (KWD is NULL)\n",
+			"SCHEMAENT 0:0 a: a key (CFG$M_KEY) out of an element of a list\n",
+			"SCHEMAENT 0:0 a: a list without the entry for its elements (SUB is NULL)\n",
+			"SCHEMAENT 0:0 a: MIN 5 is greater than MAX 1 (CFG$M_RANGE)\n" };
+
 		for ( int k = 0; k < 4; k++ )
-			V("a = 1;", bads[k], 0, CFG$_BADSCHEMA, "");
+			V("a = 1;", bads[k], 0, CFG$_BADSCHEMA, why[k]);
+	}
+
+	/* Every reason of a wrong schema names the entry by its path in the schema (TheWorks 50-18) */
+	{
+		static const CFG$KEYWORD	kw[] = { { .name = "x" }, { .name = NULL } };
+		static const CFG$SCHEMA	k2[] = { { .name = "id", .type = CFG$K_TYPE_INT, .flags = CFG$M_KEY },
+						{ .name = "nm", .type = CFG$K_TYPE_STRING, .flags = CFG$M_KEY }, { .name = NULL } };
+		static const CFG$SCHEMA	kgrp[] = { { .name = "id", .type = CFG$K_TYPE_GROUP, .flags = CFG$M_KEY, .sub = k2 }, { .name = NULL } };
+		static const CFG$SCHEMA	kstar[] = { { .name = "*", .type = CFG$K_TYPE_INT, .flags = CFG$M_KEY }, { .name = NULL } };
+		static const CFG$SCHEMA	e2 = { .type = CFG$K_TYPE_GROUP, .sub = k2 }, eg = { .type = CFG$K_TYPE_GROUP, .sub = kgrp },
+					es = { .type = CFG$K_TYPE_GROUP, .sub = kstar }, egr = { .type = CFG$K_TYPE_GROUP, .sub = kstar };
+		static const CFG$SCHEMA	inner[] = { { .name = "l", .type = CFG$K_TYPE_LIST, .sub = &e2 }, { .name = NULL } };
+		static const CFG$SCHEMA	s1[] = { { .name = "g", .type = CFG$K_TYPE_GROUP, .sub = inner }, { .name = NULL } };
+		static const CFG$SCHEMA	s2[] = { { .name = "l", .type = CFG$K_TYPE_LIST, .sub = &eg }, { .name = NULL } };
+		static const CFG$SCHEMA	s3[] = { { .name = "l", .type = CFG$K_TYPE_LIST, .sub = &es }, { .name = NULL } };
+		static const CFG$SCHEMA	s4[] = { { .name = "a", .type = CFG$K_TYPE_ARRAY, .sub = &egr }, { .name = NULL } };
+		static const CFG$SCHEMA	s5[] = { { .name = "f", .type = CFG$K_TYPE_FLOAT, .flags = CFG$M_RANGE, .fmin = 2.5, .fmax = 1.5 }, { .name = NULL } };
+		static const CFG$SCHEMA	s9[] = { { .name = "f", .type = CFG$K_TYPE_FLOAT, .flags = CFG$M_RANGE, .fmin = 0, .fmax = HUGE_VAL }, { .name = NULL } };
+		static const CFG$SCHEMA	s6[] = { { .name = "s", .type = CFG$K_TYPE_STRING, .flags = CFG$M_LENGTH | CFG$M_COUNT, .min = 9, .max = -1 },
+						{ .name = NULL } };
+		static const CFG$SCHEMA	s7[] = { { .name = "ok", .type = CFG$K_TYPE_KWD, .kwd = kw }, { .name = "t", .type = 99 }, { .name = NULL } };
+		static const CFG$SCHEMA	s8[] = { { .name = "g", .type = CFG$K_TYPE_GROUP, .flags = CFG$M_FALLBACK, .sub = s7 }, { .name = NULL } };
+		static const struct { const CFG$SCHEMA *s; const char *want; } tbl[] = {
+			{ s1, "SCHEMAENT 0:0 g.l.[].nm: a second key of the element, the first is 'id'\n" },
+			{ s2, "SCHEMAENT 0:0 l.[].id: a key of type 1 (a group), a key is a scalar\n" },
+			{ s3, "SCHEMAENT 0:0 l.[].*: a key named '*' (any other setting), a key has its own name\n" },
+			{ s4, "SCHEMAENT 0:0 a: an array of elements of type 1 (a group), an array holds scalars only\n" },
+			{ s5, "SCHEMAENT 0:0 f: FMIN 2.5 is greater than FMAX 1.5\n" },
+			{ s9, "SCHEMAENT 0:0 f: a float range with a bound not finite: FMIN 0, FMAX inf\n" },
+			{ s6, "SCHEMAENT 0:0 s: MIN 9 is greater than MAX -1 (CFG$M_LENGTH, CFG$M_COUNT)\n" },
+			{ s7, "SCHEMAENT 0:0 t: type 99 is not a type of a setting (CFG$K_TYPE_*)\n" },
+			{ s8, "SCHEMAENT 0:0 g: CFG$M_FALLBACK on a group, it is for a scalar only\n" } };
+
+		for ( size_t k = 0; k < sizeof(tbl) / sizeof(tbl[0]); k++ )
+			V("a = 1;", tbl[k].s, 0, CFG$_BADSCHEMA, tbl[k].want);
+	}
+
+	/* A schema too deep: the path to the depth where it stops, a long one cut and counted */
+	{
+		static CFG$SCHEMA	deep[CFG$K_MAXSDEPTH_T + 1][2];
+
+		for ( int k = 0; k <= CFG$K_MAXSDEPTH_T; k++ )
+			{
+			deep[k][0].name = "abcdefghijklmnopqrstuvwxyz";
+			deep[k][0].type = CFG$K_TYPE_GROUP;
+			deep[k][0].sub = (k < CFG$K_MAXSDEPTH_T) ? deep[k + 1] : NULL;
+			}
+
+		{
+		CFG$TREE	*t;
+		unsigned	st;
+
+		uint32_t	nerr = 99;
+
+		/* 64 steps of 26 octets and the reason: 1767 octets, over CFG$K_MAXDIAGTXT - the end is cut,
+		** what is kept and the N of the mark make the whole text */
+		cfg$parse_buf("a = 1;", 6, "s.cfg", 0, &t);
+		st = cfg$validate(t, deep[0], NULL, &nerr);
+		CHECK((st == CFG$_BADSCHEMA) && (nerr == 1), "deep: BADSCHEMA %08X, nerr %u", st, nerr);
+
+		if ( t->nerr == 1 )
+			{
+			const char	*x = $CFG_ERRTEXT(&t->err[0]), *m = strstr(x, "... (");
+			unsigned long	n = m ? strtoul(m + 5, NULL, 10) : 0;
+
+			CHECK((t->err[0].sts == CFG$_SCHEMAENT) && !strncmp(x, "abcdefghijklmnopqrstuvwxyz.abcdefghijklmnopqrstuvwxyz.", 54)
+				&& m && ((size_t) (m - x) + n == 64 * 27 - 1 + strlen(": the schema is 64 levels deep or deeper")),
+				"deep: the path kept, the cut counted exactly ('%.60s', kept %zu, more %lu)", x, m ? (size_t) (m - x) : 0, n);
+			}
+		else	CHECK(0, "deep: %u diagnostics, want 1", t->nerr);
+
+		cfg$free(t);
+
+		deep[3][0].sub = NULL;
+		cfg$parse_buf("a = 1;", 6, "s.cfg", 0, &t);
+		st = cfg$validate(t, deep[0], NULL, NULL);
+		CHECK((st == CFG$_INVALID) && (t->nerr == 1) && (t->err[0].sts == CFG$_UNKNOWN), "a schema 4 deep is sound, the file is judged (%08X, %u)",
+			st, t->nerr);
+		cfg$free(t);
+		}
 	}
 
 	/* More errors than are kept */
@@ -481,7 +569,11 @@ int	main (void)
 
 			cfg$parse_buf(good, (uint32_t) strlen(good), "f", 0, &t);
 			CHECK(cfg$validate(t, b1, NULL, NULL) == CFG$_BADSCHEMA, "FALLBACK on a group: BADSCHEMA");
+			CHECK((t->nerr == 1) && !strcmp($CFG_ERRTEXT(&t->err[0]), "g: CFG$M_FALLBACK on a group, it is for a scalar only"),
+				"FALLBACK on a group: told '%s'", t->nerr ? $CFG_ERRTEXT(&t->err[0]) : "");
 			CHECK(cfg$validate(t, b2, NULL, NULL) == CFG$_BADSCHEMA, "FALLBACK on a key: BADSCHEMA");
+			CHECK((t->nerr == 1) && !strcmp($CFG_ERRTEXT(&t->err[0]), "l.[].id: CFG$M_FALLBACK on the key of a list element, a key has no default"),
+				"FALLBACK on a key: told '%s'", t->nerr ? $CFG_ERRTEXT(&t->err[0]) : "");
 			cfg$free(t);
 
 			V("x = 0;", rq, 0, STS$K_SUCCESS, "RANGE 1:1 x = 0, allowed 1..9 - the default is taken\n");

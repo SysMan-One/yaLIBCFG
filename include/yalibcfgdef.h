@@ -1,7 +1,7 @@
 #ifndef	__YALIBCFGDEF$H__
 #define	__YALIBCFGDEF$H__	1
 
-#define	__YALIBCFGDEF_IDENT__	"X.01-06"
+#define	__YALIBCFGDEF_IDENT__	"X.01-07"
 
 /*
 **++
@@ -56,6 +56,13 @@
 **		writes a change undone in between (49-131).
 **		An integer of more than 255 digits (leading zeros counted) is BADNUM: such a number made
 **		the writer pad over the beginning of its buffer (a stack overflow since X.01-03ECO01).
+**
+**	X.01-07		20-DEC-2026	RRL
+**		A wrong schema is told (TheWorks 50-18): CFG$VALIDATE records CFG$_SCHEMAENT - the path of the
+**		entry in the schema ("ports.[].speed") and the reason with its numbers - before it returns
+**		CFG$_BADSCHEMA (was: BADSCHEMA alone, nothing in the record).  The record of the tree is
+**		started afresh before the schema is checked: on BADSCHEMA and NOMEM the diagnostics of the
+**		parse are gone too (were kept).
 **
 **--
 */
@@ -139,6 +146,7 @@ enum	{
 	CFG$K_MSG_FALLBACK,			/* CFG$M_FALLBACK: the value is not usable	*/
 	CFG$K_MSG_NOMORE,			/* CFG$DIAG_GET: no diagnostic of that number	*/
 	CFG$K_MSG_TRUNCATED,			/* CFG$DIAG_MESSAGE: cut to the buffer, marked	*/
+	CFG$K_MSG_SCHEMAENT,			/* CFG$VALIDATE: a wrong entry of the schema	*/
 	CFG$K_MSG_MAX				/* End-Of-List					*/
 	};
 
@@ -193,6 +201,7 @@ enum	{
 #define	CFG$_FALLBACK	$CFGSTS(CFG$K_MSG_FALLBACK,	STS$K_WARN)
 #define	CFG$_NOMORE	$CFGSTS(CFG$K_MSG_NOMORE,	STS$K_WARN)
 #define	CFG$_TRUNCATED	$CFGSTS(CFG$K_MSG_TRUNCATED,	STS$K_INFO)	/* the low bit set: the text is there */
+#define	CFG$_SCHEMAENT	$CFGSTS(CFG$K_MSG_SCHEMAENT,	STS$K_ERROR)	/* the entry and the reason, then BADSCHEMA */
 
 /*
 **  Node types

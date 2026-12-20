@@ -1,6 +1,6 @@
 #define	__MODULE__	"CFG_MSG"
-#define	__IDENT__	"X.01-06"
-#define	__REV__		"1.6.0"
+#define	__IDENT__	"X.01-07"
+#define	__REV__		"1.7.0"
 #define	__FAC__		"CFG"
 
 /*
@@ -52,6 +52,9 @@
 **		when the name is put in the text (was: always - a name of some 65400 octets with
 **		CFG$M_DIAG_NOPOS wrapped the size of the descriptor, the text cut with no mark); a size
 **		over 65535 octets (never: the parts are bounded) is CFG$_BADARG.
+**
+**	X.01-07		20-DEC-2026	RRL
+**		CFG$_SCHEMAENT: a wrong entry of the schema, its path and the reason (TheWorks 50-18).
 **
 **--
 */
@@ -135,7 +138,8 @@ static	EMSG_RECORD	s_msgtab [] = {
 	$CFGREC(CFG$_SKIPPED,	"SKIPPED, !UL bad setting!%S skipped"),
 	$CFGREC(CFG$_FALLBACK,	"FALLBACK, the value of the setting is not usable, the program takes its default"),
 	$CFGREC(CFG$_NOMORE,	"NOMORE, no more diagnostics in the tree"),
-	$CFGREC(CFG$_TRUNCATED,	"TRUNCATED, the text is cut to the size of the buffer, the cut is marked")
+	$CFGREC(CFG$_TRUNCATED,	"TRUNCATED, the text is cut to the size of the buffer, the cut is marked"),
+	$CFGREC(CFG$_SCHEMAENT,	"SCHEMAENT, wrong entry of the schema: !AD")
 	};
 
 static	EMSG_RECORD_DESC	s_msgdsc = {

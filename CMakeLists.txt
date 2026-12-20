@@ -25,6 +25,7 @@
 #		07-DEC-2026	RRL	X.01-06 : CFG$DIAG_COUNT/GET/MESSAGE - the diagnostics to the program; the detail of a
 #					diagnostic up to CFG$K_MAXDIAGTXT, a cut marked; CFG$WRITE after CFG$WRITE; an integer
 #					over 255 digits is BADNUM (it overran a buffer of the writer); tests diag, rewrite, nomem.
+#		20-DEC-2026	RRL	X.01-07 : CFG$_SCHEMAENT - a wrong schema names the entry and the reason.
 #
 #---
 cmake_minimum_required(VERSION 3.16)

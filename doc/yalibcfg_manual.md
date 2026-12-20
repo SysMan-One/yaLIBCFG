@@ -2,12 +2,11 @@
 
 ## Programmer's Manual
 
-    Order Number:       YALIBCFG-PM-0106
-    Software Version:   yaLIBCFG X.01-06
+    Order Number:       YALIBCFG-PM-0107
+    Software Version:   yaLIBCFG X.01-07
     Operating System:   Linux
-    Revision/Update:    The diagnostics to the program (CFG$DIAG_*), long diagnostics, CFG$WRITE;
-                        an integer over 255 digits is refused (BADNUM).
-    Date:               07-DEC-2026
+    Revision/Update:    A wrong schema names its entry and the reason (SCHEMAENT).
+    Date:               20-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -1175,7 +1174,7 @@ Fills CFG$DIAG with the parts of one diagnostic:
 | sts | The condition value, CFG$_*. Its severity is that of the message: a bad value of a CFG$M_FALLBACK setting is a WARNING. |
 | text, textlen | The detail, as the message shows it: for a validation the path, then what is wrong; for OPENIN, READERR, WRITERR the name of the file. |
 | more | Octets of the detail not shown, the N of all its marks together: the end over CFG$K_MAXDIAGTXT ("... (N more octets)" ends TEXT), the middle of a path over 512 octets ("... (N more octets) ..."), a value shortened ("... (N more octets)"), the end of a path lost to a lack of memory. 0 - the detail is whole. |
-| path, pathlen | A validation: the path of the setting - the beginning of TEXT (pathlen 0 - the root group); a path over 512 octets is shortened in the middle, marked. When memory ran out for the path, the part lost is marked at its end and PATHLEN takes that mark in. When the record could keep only 160 octets (no memory for the detail), the path may be cut at its end: PATH is what is left of it, the mark of that cut follows it in TEXT (outside PATHLEN), its N in MORE. NULL for a diagnostic of a parse. |
+| path, pathlen | A validation: the path of the setting - the beginning of TEXT (pathlen 0 - the root group); a path over 512 octets is shortened in the middle, marked. When memory ran out for the path, the part lost is marked at its end and PATHLEN takes that mark in. When the record could keep only 160 octets (no memory for the detail), the path may be cut at its end: PATH is what is left of it, the mark of that cut follows it in TEXT (outside PATHLEN), its N in MORE. NULL for a diagnostic of a parse and for SCHEMAENT (its text begins with the path in the schema). |
 | value, valuelen | The value as TEXT shows it (a long one shortened, "... (N more octets)"), inside TEXT; NULL when TEXT does not show it whole. |
 | node | A validation: the node the diagnostic is about (for a missing setting - its group); NULL otherwise. The full value: CFG$NODE_TEXT. It is the node as CFG$VALIDATE saw it: after CFG$DELETE of it (or of a group above it) the pointer stays readable until CFG$FREE, but the node is no longer in the tree - do not use it for lookups or changes; validate again. |
 | file | The source file, zero-terminated; NULL when there is no position. |
@@ -1679,7 +1678,11 @@ type is reported once, and what is inside it is not looked at.
 The schema itself is checked first: a KWD entry without words, a key outside a list element or
 not a scalar, two keys, MIN greater than MAX, a list without the entry for its elements, a
 schema deeper than 64 levels, CFG$M_FALLBACK on a group, a list, an array or a key - all are the programmer's mistakes, returned as CFG$_BADSCHEMA
-before any file is blamed. A schema may refer to itself (a menu whose items are menus): each
+before any file is blamed. Since X.01-07 the record of the tree then holds one diagnostic
+CFG$_SCHEMAENT: the path of the wrong entry in the schema (an element of a list or an array is
+`[]`) and the reason with its numbers, for example
+`SCHEMAENT, wrong entry of the schema: ports.[].mtu: MIN 9216 is greater than MAX 64 (CFG$M_RANGE)`;
+CFG$PUTERRS puts it out. A schema may refer to itself (a menu whose items are menus): each
 entry is checked once.
 
 **Condition Values Returned**
@@ -2090,8 +2093,8 @@ of the words given.
 *User Action:* Correct the address.
 
 **BADSCHEMA, the schema is wrong**
-*Explanation:* A programmer's mistake in the schema table (see CFG$VALIDATE). *User Action:*
-Correct the table.
+*Explanation:* A programmer's mistake in the schema table (see CFG$VALIDATE). The diagnostic
+SCHEMAENT in the record of the tree tells which entry and why. *User Action:* Correct the table.
 
 **CHECK,** *path: text*
 *Explanation:* A check routine of the program refused the value; the text is the program's. A
@@ -2133,6 +2136,16 @@ CFG$K_MAXDIAGMSG octets.
 
 **RANGE, out of range:** *path = value, allowed min..max*
 *User Action:* Give a value within the range.
+
+**SCHEMAENT, wrong entry of the schema:** *path: reason*
+*Explanation:* CFG$VALIDATE found a mistake in the schema table of the program, before it looked
+at the file; it returns CFG$_BADSCHEMA. The path is the place of the entry in the schema
+(`g.l.[].id`), the reason names the field: a keyword without its words, a key out of a list
+element, not a scalar, a second key, a key named `*`, MIN greater than MAX, a float range not
+finite or FMIN greater than FMAX, a list or an array without the entry for its elements, an
+array of other than scalars,
+CFG$M_FALLBACK on a group, a list, an array or a key, an unknown type, a schema 64 levels deep.
+*User Action:* This is a bug of the program, not of the file: tell its author the whole line.
 
 **REQUIRED, missing setting:** *path*
 *Explanation:* A required setting (or the key of a list element) is not there; the position is

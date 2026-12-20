@@ -1,6 +1,6 @@
 #define	__MODULE__	"CFG_SCHEMA"
-#define	__IDENT__	"X.01-06"
-#define	__REV__		"1.6.0"
+#define	__IDENT__	"X.01-07"
+#define	__REV__		"1.7.0"
 #define	__FAC__		"CFG"
 
 /*
@@ -77,6 +77,13 @@
 **		After the fifth critic: the bounds FMIN, FMAX of a float range must be finite - an
 **		infinity or a NaN is CFG$_BADSCHEMA (the diagnostic text was garbage).
 **
+**	X.01-07		20-DEC-2026	RRL
+**		A wrong schema is told (TheWorks 50-18): S_SOUND keeps the path in the schema and every
+**		reason it refuses an entry for is recorded as CFG$_SCHEMAENT by S_BADENT - "ports.[].speed:
+**		MIN 5 is greater than MAX 1 (CFG$M_RANGE)" - before CFG$_BADSCHEMA; the record is started
+**		afresh before the schema is checked (was after), so it holds that one diagnostic (the
+**		diagnostics of the parse are gone, as on any validation), A_NERR counts it.
+**
 **--
 */
 
@@ -85,6 +92,8 @@
 #include	<string.h>
 #include	<strings.h>
 #include	<math.h>
+#include	<stdio.h>
+#include	<stdarg.h>
 
 #include	"cfg_int.h"
 
@@ -606,30 +615,125 @@ const char *	cfg$$schema_key	(
 
 /*
 **  DESCRIPTION: Is the schema itself sound?  Programmer's errors are found before any file is
-**		blamed.
+**		blamed, and each one is told: a diagnostic CFG$_SCHEMAENT names the entry by its path
+**		in the schema ("ports.[].speed", an element of a list or an array is "[]") and the
+**		reason, with the numbers that make it wrong (TheWorks 50-18).
 **
 **  RETURNS:
-**	STS$K_SUCCESS, CFG$_BADSCHEMA
+**	STS$K_SUCCESS, CFG$_BADSCHEMA, CFG$_NOMEM
 */
 typedef	struct cfg_seen_t {
+	CFG$TREE	*tree;				/* where the diagnostic goes			*/
 	const	CFG$SCHEMA	**ent;			/* entries checked already, with		*/
 	uint8_t		*inlist;			/* whether as an element of a list		*/
 	uint32_t	n,
 			max;
 	unsigned	sts;				/* CFG$_NOMEM once a growth failed		*/
+	const	char	*step[CFG$K_MAXSDEPTH + 1];	/* the path to the entry being checked: a name,	*/
+							/* or "[]" for the element of a list, an array	*/
 } CFG$SEEN;
+
+static const char *	s_typename	(uint32_t a_type);
+
+/*
+**  DESCRIPTION: Add to the text of a diagnostic of the schema; what does not fit is counted, the
+**		record marks it "... (N more octets)" (CFG$$RECORD).
+*/
+static void	s_sput	(
+		char		*a_buf,
+		uint32_t	*a_len,
+		size_t		*a_more,
+	const	char		*a_fmt,
+			...
+			)
+{
+va_list		l_ap;
+int		l_n;
+uint32_t	l_room = CFG$K_MAXDIAGTXT - *a_len;
+
+	va_start(l_ap, a_fmt);
+	l_n = vsnprintf(a_buf + *a_len, l_room, a_fmt, l_ap);
+	va_end(l_ap);
+
+	if ( l_n < 0 )					/* an encoding error: nothing is added (the	*/
+		return;					/* formats here are plain - never happens)	*/
+
+	if ( (uint32_t) l_n < l_room )
+		{
+		*a_len += (uint32_t) l_n;
+		return;
+		}
+
+	*a_more += (uint32_t) l_n - (l_room - 1);
+	*a_len = CFG$K_MAXDIAGTXT - 1;
+}
+
+/*
+**  DESCRIPTION: Tell a wrong entry of the schema: its path (the steps 1..A_DEPTH) and the reason.
+**
+**  INPUTS:
+**	a_seen:		the path in STEP, the tree for the diagnostic
+**	a_depth:	the depth of the wrong entry
+**	a_fmt, ...:	the reason (printf)
+**
+**  RETURNS:
+**	CFG$_BADSCHEMA
+*/
+static unsigned	s_badent	(
+		CFG$SEEN	*a_seen,
+		int		a_depth,
+	const	char		*a_fmt,
+			...
+			)
+{
+char		l_txt[CFG$K_MAXDIAGTXT], l_why[CFG$K_MAXDIAGTXT];
+uint32_t	l_len = 0;
+size_t		l_more = 0;
+va_list		l_ap;
+int		l_n;
+CFG$ERRIN	l_in = { .sts = CFG$_SCHEMAENT };
+
+	if ( a_depth < 1 )
+		s_sput(l_txt, &l_len, &l_more, "(the root)");
+
+	for ( int i = 1; i <= a_depth; i++ )
+		s_sput(l_txt, &l_len, &l_more, "%s%s", (i > 1) ? "." : "", a_seen->step[i] ? a_seen->step[i] : "(no name)");
+
+	va_start(l_ap, a_fmt);
+	l_n = vsnprintf(l_why, sizeof(l_why), a_fmt, l_ap);
+	va_end(l_ap);
+
+	if ( l_n < 0 )
+		s_sput(l_txt, &l_len, &l_more, ": (the reason could not be formatted)");
+	else	{
+		s_sput(l_txt, &l_len, &l_more, ": %s", l_why);
+
+		if ( (size_t) l_n >= sizeof(l_why) )	/* the reason itself cut: counted too		*/
+			l_more += (size_t) l_n - (sizeof(l_why) - 1);
+		}
+
+	l_in.text = l_txt;
+	l_in.len = l_len;
+	l_in.more = l_more;
+	cfg$$record(a_seen->tree, &l_in);
+
+	return	CFG$_BADSCHEMA;
+}
 
 static unsigned	s_sound	(
 	const	CFG$SCHEMA	*a_e,
+	const	char		*a_step,
 		int		a_inlist,
 		int		a_depth,
 		CFG$SEEN	*a_seen
 			)
 {
-int	l_keys = 0;
+const	CFG$SCHEMA	*l_key = NULL;
+
+	a_seen->step[a_depth] = a_step;			/* the depth is never over CFG$K_MAXSDEPTH	*/
 
 	if ( a_depth >= CFG$K_MAXSDEPTH )
-		return	CFG$_BADSCHEMA;
+		return	s_badent(a_seen, a_depth, "the schema is %d levels deep or deeper", CFG$K_MAXSDEPTH);
 
 	/*
 	** Every entry is checked once (for each of the two roles - in a list or not, a key is
@@ -660,31 +764,56 @@ int	l_keys = 0;
 	a_seen->inlist[a_seen->n++] = (uint8_t) !!a_inlist;
 
 	if ( !$ISSCALARTYPE(a_e->type) && (a_e->type != CFG$K_TYPE_GROUP) && (a_e->type != CFG$K_TYPE_LIST) && (a_e->type != CFG$K_TYPE_ARRAY) )
-		return	CFG$_BADSCHEMA;
+		return	s_badent(a_seen, a_depth, "type %u is not a type of a setting (CFG$K_TYPE_*)", a_e->type);
 
 	if ( (a_e->type == CFG$K_TYPE_KWD) && !a_e->kwd )
-		return	CFG$_BADSCHEMA;
+		return	s_badent(a_seen, a_depth, "a keyword without the table of its words (KWD is NULL)");
 
 	/* A default stands in for a bad value of a scalar - not for a group, a list or the key of an element */
-	if ( (a_e->flags & CFG$M_FALLBACK) && (!$ISSCALARTYPE(a_e->type) || (a_e->flags & CFG$M_KEY)) )
-		return	CFG$_BADSCHEMA;
+	if ( (a_e->flags & CFG$M_FALLBACK) && !$ISSCALARTYPE(a_e->type) )
+		return	s_badent(a_seen, a_depth, "CFG$M_FALLBACK on %s, it is for a scalar only", s_typename(a_e->type));
+
+	if ( (a_e->flags & CFG$M_FALLBACK) && (a_e->flags & CFG$M_KEY) )
+		return	s_badent(a_seen, a_depth, "CFG$M_FALLBACK on the key of a list element, a key has no default");
 
 	if ( ((a_e->flags & CFG$M_RANGE) || (a_e->flags & CFG$M_LENGTH) || (a_e->flags & CFG$M_COUNT)) && (a_e->min > a_e->max)
 		&& !((a_e->type == CFG$K_TYPE_FLOAT) && (a_e->flags & CFG$M_RANGE)) )
-		return	CFG$_BADSCHEMA;
+		{
+		char	l_fl[48] = "";				/* the flags that use MIN, MAX			*/
+
+		if ( a_e->flags & CFG$M_RANGE )
+			strcat(l_fl, "CFG$M_RANGE");
+
+		if ( a_e->flags & CFG$M_LENGTH )
+			strcat(l_fl, l_fl[0] ? ", CFG$M_LENGTH" : "CFG$M_LENGTH");
+
+		if ( a_e->flags & CFG$M_COUNT )
+			strcat(l_fl, l_fl[0] ? ", CFG$M_COUNT" : "CFG$M_COUNT");
+
+		return	s_badent(a_seen, a_depth, "MIN %lld is greater than MAX %lld (%s)", (long long) a_e->min, (long long) a_e->max, l_fl);
+		}
 
 	/* The bounds of a float: finite numbers (an infinity or a NaN cannot be told, nor compared) */
-	if ( (a_e->type == CFG$K_TYPE_FLOAT) && (a_e->flags & CFG$M_RANGE)
-		&& (!isfinite(a_e->fmin) || !isfinite(a_e->fmax) || (a_e->fmin > a_e->fmax)) )
-		return	CFG$_BADSCHEMA;
+	if ( (a_e->type == CFG$K_TYPE_FLOAT) && (a_e->flags & CFG$M_RANGE) )
+		{
+		if ( !isfinite(a_e->fmin) || !isfinite(a_e->fmax) )
+			return	s_badent(a_seen, a_depth, "a float range with a bound not finite: FMIN %g, FMAX %g", a_e->fmin, a_e->fmax);
+
+		if ( a_e->fmin > a_e->fmax )
+			return	s_badent(a_seen, a_depth, "FMIN %g is greater than FMAX %g", a_e->fmin, a_e->fmax);
+		}
 
 	if ( (a_e->type == CFG$K_TYPE_LIST) || (a_e->type == CFG$K_TYPE_ARRAY) )
 		{
 		/* One entry for the elements; of an array - a scalar */
-		if ( !a_e->sub || ((a_e->type == CFG$K_TYPE_ARRAY) && !$ISSCALARTYPE(a_e->sub->type)) )
-			return	CFG$_BADSCHEMA;
+		if ( !a_e->sub )
+			return	s_badent(a_seen, a_depth, "%s without the entry for its elements (SUB is NULL)", s_typename(a_e->type));
 
-		return	s_sound(a_e->sub, a_e->type == CFG$K_TYPE_LIST, a_depth + 1, a_seen);
+		if ( (a_e->type == CFG$K_TYPE_ARRAY) && !$ISSCALARTYPE(a_e->sub->type) )
+			return	s_badent(a_seen, a_depth, "an array of elements of type %u (%s), an array holds scalars only", a_e->sub->type,
+				s_typename(a_e->sub->type));
+
+		return	s_sound(a_e->sub, "[]", a_e->type == CFG$K_TYPE_LIST, a_depth + 1, a_seen);
 		}
 
 	if ( a_e->type != CFG$K_TYPE_GROUP )
@@ -694,10 +823,25 @@ int	l_keys = 0;
 		{
 		/* A key: a scalar of a group that is an element of a list, only one */
 		if ( l_s->flags & CFG$M_KEY )
-			if ( !a_inlist || !$ISSCALARTYPE(l_s->type) || (l_keys++ > 0) || ((l_s->name[0] == '*') && !l_s->name[1]) )
-				return	CFG$_BADSCHEMA;
+			{
+			a_seen->step[a_depth + 1] = l_s->name;	/* A_DEPTH is under CFG$K_MAXSDEPTH here	*/
 
-		if ( !(1 & s_sound(l_s, 0, a_depth + 1, a_seen)) )
+			if ( !a_inlist )
+				return	s_badent(a_seen, a_depth + 1, "a key (CFG$M_KEY) out of an element of a list");
+
+			if ( !$ISSCALARTYPE(l_s->type) )
+				return	s_badent(a_seen, a_depth + 1, "a key of type %u (%s), a key is a scalar", l_s->type, s_typename(l_s->type));
+
+			if ( l_key )
+				return	s_badent(a_seen, a_depth + 1, "a second key of the element, the first is '%s'", l_key->name);
+
+			if ( (l_s->name[0] == '*') && !l_s->name[1] )
+				return	s_badent(a_seen, a_depth + 1, "a key named '*' (any other setting), a key has its own name");
+
+			l_key = l_s;
+			}
+
+		if ( !(1 & s_sound(l_s, l_s->name, 0, a_depth + 1, a_seen)) )
 			return	(a_seen->sts == CFG$_NOMEM) ? CFG$_NOMEM : CFG$_BADSCHEMA;
 		}
 
@@ -1168,7 +1312,7 @@ unsigned	cfg$validate	(
 {
 CFG$VAL		*l_v;
 CFG$SCHEMA	l_root;
-CFG$SEEN	l_seen = { NULL, NULL, 0, 0, STS$K_SUCCESS };
+CFG$SEEN	l_seen = { .tree = a_tree, .sts = STS$K_SUCCESS };
 unsigned	l_sts;
 
 	if ( !a_tree || !a_schema )
@@ -1183,22 +1327,28 @@ unsigned	l_sts;
 	l_root.type = CFG$K_TYPE_GROUP;
 	l_root.sub = a_schema;
 
-	l_sts = s_sound(&l_root, 0, 0, &l_seen);
+	/* The record starts afresh before the schema is checked: a wrong entry goes into it (SCHEMAENT) */
+	cfg$$errclear(a_tree, 0);
+	a_tree->ndropped = 0;
+	a_tree->ndroperrs = 0;
+
+	l_sts = s_sound(&l_root, "", 0, 0, &l_seen);
 	free(l_seen.ent);
 	free(l_seen.inlist);
 
 	if ( !(1 & l_sts) )
+		{
+		if ( a_nerr )				/* BADSCHEMA: the one SCHEMAENT; NOMEM: none	*/
+			*a_nerr = a_tree->nerr + a_tree->ndropped;
+
 		return	l_sts;
+		}
 
 	if ( !(l_v = calloc(1, sizeof(CFG$VAL))) )
 		return	CFG$_NOMEM;
 
 	l_v->tree = a_tree;
 	l_v->arg = a_arg;
-
-	cfg$$errclear(a_tree, 0);
-	a_tree->ndropped = 0;
-	a_tree->ndroperrs = 0;
 
 	s_unfall(a_tree->root);
 	s_group(l_v, a_tree->root, &l_root);
