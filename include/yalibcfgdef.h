@@ -1,7 +1,7 @@
 #ifndef	__YALIBCFGDEF$H__
 #define	__YALIBCFGDEF$H__	1
 
-#define	__YALIBCFGDEF_IDENT__	"X.01-07"
+#define	__YALIBCFGDEF_IDENT__	"X.01-07ECO01"
 
 /*
 **++
@@ -63,6 +63,10 @@
 **		CFG$_BADSCHEMA (was: BADSCHEMA alone, nothing in the record).  The record of the tree is
 **		started afresh before the schema is checked: on BADSCHEMA and NOMEM the diagnostics of the
 **		parse are gone too (were kept).
+**
+**	X.01-07ECO01	25-DEC-2026	RRL
+**		The minimum version of StarLet is 1.11.0 now (natural alignment of ILE2, ILE3, EMSG_RECORD, KWDENT, OPTS,
+**		SYM_REC; OPTS 276 -> 280): a build against an older StarLet is refused, and so is a client of yaLIBCFG.
 **
 **--
 */

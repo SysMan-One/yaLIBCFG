@@ -26,6 +26,7 @@
 #					diagnostic up to CFG$K_MAXDIAGTXT, a cut marked; CFG$WRITE after CFG$WRITE; an integer
 #					over 255 digits is BADNUM (it overran a buffer of the writer); tests diag, rewrite, nomem.
 #		20-DEC-2026	RRL	X.01-07 : CFG$_SCHEMAENT - a wrong schema names the entry and the reason.
+#		25-DEC-2026	RRL	X.01-07ECO01 : StarLet 1.11.0 required (the ABI changed: natural alignment of the structures).
 #
 #---
 cmake_minimum_required(VERSION 3.16)
@@ -70,7 +71,7 @@ set(CMAKE_C_EXTENSIONS ON)
 #	StarLet - the installed one (CMAKE_PREFIX_PATH=/opt/starlet when it is not
 #	in a default place); never a vendored copy.
 #
-find_package(StarLet 1.9.0 REQUIRED CONFIG)
+find_package(StarLet 1.11.0 REQUIRED CONFIG)
 message(STATUS "yaLIBCFG: StarLet ${StarLet_VERSION} from ${StarLet_DIR}")
 
 find_package(Threads REQUIRED)
@@ -196,7 +197,7 @@ set(CPACK_DEBIAN_PACKAGE_CONTROL_STRICT_PERMISSION ON)
 
 set(CPACK_DEBIAN_DEV_PACKAGE_NAME	"libyalibcfg-dev")
 set(CPACK_DEBIAN_DEV_PACKAGE_SECTION	libdevel)
-set(CPACK_DEBIAN_DEV_PACKAGE_DEPENDS	"libstarlet-dev (>= 1.9.0)")
+set(CPACK_DEBIAN_DEV_PACKAGE_DEPENDS	"libstarlet-dev (>= 1.11.0)")
 set(CPACK_COMPONENT_DEV_DESCRIPTION	"yaLIBCFG - configuration trees in the libconfig syntax (development files)
  A C library that reads libconfig-syntax files into a tree, writes them back
  losslessly (comments and layout kept), validates them by a schema and compares
